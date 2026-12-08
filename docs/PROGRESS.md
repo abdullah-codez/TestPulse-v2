@@ -189,7 +189,13 @@ Score of `20261208-185513-315538` (run before the change that saves the twin as 
 | high | 4 | 4 | 100% |
 | all | 6 | 6 | 100% |
 
-Offline: `pytest` 214 passed, `ruff check .` clean. The MCP check used the SDK's stdio client; the user's Claude Code configuration was not changed (command in `README.md`).
+Offline: `pytest` 214 passed, `ruff check .` clean (226 after the final review fixes). The MCP check used the SDK's stdio client; the user's Claude Code configuration was not changed (command in `README.md`).
+
+### Final review confirmation run
+
+- 2026-12-08, `snapshot fixtures/shoplite --targets app/services/pricing.py::tax_cents --backend docker`, budget $0.05, run `20261208-210745-57da73`: done, 127 s, 20 LLM calls + 5 cached, **$0.0034**. Workspace lock held during the run (`workspace.lock.json` named the process) and released after; snapshot = the 22 files git keeps; knowledge base not rebuilt (same files), so no embedding calls; ledger `quick_check` ok, no run left `running`/`queued`, no `-wal` left.
+- Findings: 2 (N1). As run: `confirmed` (R-48413c-4) and `high` (R-48413c-1). That showed a bug in the new example check: the docs write "1 007 cents" (space-grouped) and it read 1 and 7; it also counted a number found only in a test comment. Fixed (digit groups joined; only test code counts) and re-checked offline on the run's candidates: R-48413c-1 (documented example 1 007 -> 81) is `confirmed`; R-48413c-4 (examples are rounding steps 80.56 -> 81, not the test input) is `high`.
+- An idle `python -m testpulse mcp` server (started before the review fixes, old code without the lock) was running during the run; it made no calls. Restart MCP clients to load the new code.
 
 ### M2 bug-linking check (card links the bug site with confidence >= 0.5, from the bug's doc section)
 

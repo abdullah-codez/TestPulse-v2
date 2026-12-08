@@ -164,6 +164,16 @@ def test_from_example_counts_only_when_an_example_backs_it() -> None:
     assert answer_strength(_candidate(from_example=True)) == "example"  # 1007 -> 81
     assert answer_strength(_candidate(from_example=True, expected="99")) == "single"
 
+    spaced = _candidate(from_example=True)  # the docs group digits: "1 007 cents"
+    spaced.rule.examples = [RuleExample(input="1 007 cents", output="81 cents (80.56 → 81)")]
+    assert answer_strength(spaced) == "example"
+
+    commented = _candidate(from_example=True)  # a number only in a comment does not count
+    commented.rule.examples = [RuleExample(input="80.56", output="81")]
+    commented.test.source = ("def test_a():\n    # 1007 x 8% = 80.56 -> 81\n"
+                             "    assert f(1007) == 81\n")
+    assert answer_strength(commented) == "single"
+
 
 def test_the_ladder_never_raises() -> None:
     ctx = LadderContext(router=None, kb=None, snapshot_dir=Path("."), targets={}, cards=[])

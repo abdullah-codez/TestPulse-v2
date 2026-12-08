@@ -85,15 +85,18 @@ def _quoted(quote: str, source: str) -> bool:
     return bool(lines) and (_plain(quote) in source or all(line in source for line in lines))
 
 
-_NUMBER = re.compile(r"\d[\d,_]*(?:\.\d+)?")
+# digit groups of three after a comma, underscore or (thin, no-break) space belong to one
+# number: "1,007", "1_007" and "1 007" are all 1007
+_NUMBER = re.compile(r"\d+(?:[,_ \u00a0\u202f]\d{3})*(?:\.\d+)?")
+_GROUP_SEPARATORS = str.maketrans("", "", ",_ \u00a0\u202f")
 
 
 def numbers_in(text: str) -> set[float]:
-    """The numbers written in a text ("1,007" and "1007" are the same number)."""
+    """The numbers written in a text, however their digits are grouped."""
     found = set()
     for token in _NUMBER.findall(text):
         try:
-            found.add(float(token.replace(",", "").replace("_", "")))
+            found.add(float(token.translate(_GROUP_SEPARATORS)))
         except ValueError:
             continue
     return found

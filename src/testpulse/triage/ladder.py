@@ -97,9 +97,14 @@ def _literal(text: str):
 
 def example_backed(c: Candidate) -> bool:
     """The oracle's `from_example` claim, checked: some example of the card gives the expected
-    value, and the numbers of its input are in the test."""
+    value, and the numbers of its input are in the test's code (not its comments, which are
+    the oracle's and the Writer's words)."""
     expected = _literal(c.expected_repr)
-    test_numbers = numbers_in(c.test.source)
+    try:
+        code = ast.unparse(ast.parse(c.test.source))
+    except SyntaxError:
+        return False
+    test_numbers = numbers_in(code)
     for example in c.rule.examples:
         if not numbers_in(example.input) <= test_numbers:
             continue
