@@ -173,7 +173,7 @@ Final run: 50 tests (32 pinned, 18 protect), broken 2, encode a bug: pinned 0, p
 
 All M5 live LLM spend: **$0.113** (ledger $0.6769 to $0.7896; embeddings not counted). The N1 pinned tests from the base snapshot, re-run unchanged in docker, fail on base and pass on the fix.
 
-Score of `20261208-185513-315538`: **5 of 6 bugs (N1 N2 N3 N5 N6), all by pinned tests**; N4 missed. 51 tests (33 pinned, 18 protect), broken 2, encode a bug: pinned 0, protect 2.
+Score of `20261208-185513-315538` (run before the change that saves the twin as a protect test; the 6-target eval was not repeated after it): **5 of 6 bugs (N1 N2 N3 N5 N6), all by pinned tests**; N4 missed. 51 tests (33 pinned, 18 protect), broken 2, encode a bug: pinned 0, protect 2.
 
 | Findings tier | True | All | Precision |
 |---|---|---|---|
