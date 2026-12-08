@@ -26,6 +26,7 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - M1 review: `ROLE_MAX_OUTPUT["setup_writer"]` raised 12000 → 32000 (reasoning used ~9.8k on ShopLite). Differs from the milestone file.
 - M1 review: route-decorated functions nested in a function (app factories) are now graph nodes and entry points, id `file::create_app::handler`; other nested functions stay out.
 - M1 review: the knowledge base is rebuilt when TestPulse's own `kb/` code changes (hash stored with the file hashes), not only when client files change.
+- M2 review: a rule card is checked only against the links within 0.3 of its strongest link (min 0.5); a card left with more than 4 such links is a convention ("every amount is in cents") and is owned by its strongest link only (`rule_owners` in `prepare/rulebook.py`, used by `cards_for`). ShopLite: rule checks 329 → 269 overall, 122 → 96 in the top 10; all 6 bug-rule cards still own their bug site. Differs from the milestone file (every link >= 0.5).
 - M1: `TESTPULSE_PROFILE` is the field `default_profile`, because `Settings.profile()` is a method.
 - M2: Must tasks 1-6 and Should tasks 7-8 are in.
 - M2: rule-reader candidates are wider than the milestone file: top 8 search hits (routes and module chunks no longer use up slots), their direct callers and callees, all routes and what each route calls. With the plain list, two bug sites were never offered.
@@ -47,8 +48,7 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - `.env` and `.testpulse/` are resolved from the current directory; matters when MCP starts elsewhere. M5.
 - Embedding calls are not recorded in the ledger, so run cost excludes them. M5 report.
 - Run snapshots under `.testpulse/runs/` are never pruned.
-- Ranking: on ShopLite only 2 of the 6 bug sites are in the default top 10 (ranks of 50: N6 3, N2 4, N4 18, N3 24, N5 34, N1 41). The score multiplies by complexity, so short functions rank low; security helpers rank high through many links and callers. M4's eval passes its targets explicitly; revisit the formula for real runs.
-- Over-linking: 361 links at >= 0.5 on 120 cards give 329 rule obligations (122 in the top 10), some unrelated to the function (free-shipping rules on `coupon_discount_cents`). Each costs a twin and an oracle call in M4: tighten the prompt or cap per target there.
+- Ranking (M2 review): the spec score is led by cyclomatic complexity, so one-line rule sites rank low. On ShopLite (48 candidates) the bug sites rank N6 3, N2 4, N4 17, N3 25, N5 31, N1 46. Tried rule-led scores and coverage-aware greedy selection; neither lifts the short sites without tuning to ShopLite, so the formula stays as specified. Evals pass explicit targets; for real runs `plan` prints how many linked rules the chosen targets cover (66 of 120 at the default 10) so `--max` can be raised.
 - Rule cards are cached by section text only, so code added or renamed later is not linked until the docs or the prompt change. M5 `verify_change`.
 
 ## Live run numbers

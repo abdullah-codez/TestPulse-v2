@@ -165,3 +165,20 @@ def test_output_is_safe_on_a_non_utf8_console(monkeypatch: pytest.MonkeyPatch, c
     _say("250 → 1000 ×")
     sys.stdout.flush()
     assert buffer.getvalue().strip() == b"250 -> 1000 ?"
+
+
+def test_a_cross_cutting_rule_is_owned_by_its_strongest_link_only() -> None:
+    from testpulse.models import RuleCard, RuleLink
+    from testpulse.prepare.rulebook import rule_owners
+
+    def card(*links: tuple[str, float]) -> RuleCard:
+        return RuleCard(rule_id="R-x-1", quote="q", statement="s", layer="service",
+                        doc_location="d", section_hash="h",
+                        links=[RuleLink(node_id=n, confidence=c) for n, c in links])
+
+    focused = card(("a", 0.95), ("b", 0.9), ("c", 0.6), ("d", 0.65), ("e", 0.4))
+    assert rule_owners(focused) == ["a", "b", "d"]  # c is too far below a; e under 0.5
+    assert rule_owners(card(("a", 0.9), ("b", 0.6))) == ["a", "b"]  # exactly at the window
+    diffuse = card(*[(n, 0.85) for n in "pqrst"], ("u", 0.9))
+    assert rule_owners(diffuse) == ["u"]  # six close links: a convention, strongest only
+    assert cards_for("p", [diffuse]) == [] and cards_for("u", [diffuse]) == [diffuse]

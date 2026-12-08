@@ -14,7 +14,7 @@ from testpulse.config import get_settings
 from testpulse.kb.knowledge_base import compute_workspace_id
 from testpulse.llm.router import Budget, LLMRouter
 from testpulse.models import Obligation, RuleCard, Target
-from testpulse.prepare.rulebook import build_rulebook
+from testpulse.prepare.rulebook import build_rulebook, load_rulebook, rule_owners
 from testpulse.prepare.setup_file import build_setup_file
 from testpulse.prepare.snapshot import assert_outside_repo, create_snapshot, sync_knowledge_base
 from testpulse.sandbox.runner import make_runner
@@ -155,6 +155,12 @@ def plan(repo: Path, targets: str | None, max_targets: int | None, backend: str 
             _say(f"  {o.id:<4}{o.kind:<10}{o.detail.removeprefix(o.kind + ' ')}")
         if not items:
             _say("  (no obligations)")
+    if state.get("targets"):
+        owned = {c.rule_id for c in load_rulebook(state["workspace_id"], settings)
+                 if rule_owners(c)}
+        planned = {r for dump in state["targets"] for r in dump["rule_ids"]}
+        _say(f"\nrules checked by these targets: {len(planned)} of {len(owned)} linked rules"
+             " (raise --max to cover more)")
     _say("\n" + _llm_summary(state["run_id"]))
     return 1 if state.get("errors") else 0
 

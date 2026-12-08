@@ -244,7 +244,26 @@ def load_rulebook(workspace_id: str, settings: Settings) -> list[RuleCard]:
     return [c for cards in _read_cache(_cache_path(workspace_id, settings)).values() for c in cards]
 
 
+# Which linked functions a rule is checked against (M2 review). The rule reader links broadly,
+# which turned ShopLite's 120 cards into 391 rule checks, many on functions that only pass a
+# value along. A link owns its card when it is within OWNER_WINDOW of the card's strongest
+# link; a card that would still have more than MAX_RULE_OWNERS owners is a cross-cutting
+# convention ("every amount is in cents") and is owned by its strongest link only.
+OWNER_WINDOW = 0.3
+MAX_RULE_OWNERS = 4
+
+
+def rule_owners(card: RuleCard, min_conf: float = 0.5) -> list[str]:
+    """The node ids a card is checked against (see the note above); first listed wins a tie."""
+    links = [ln for ln in card.links if ln.confidence >= min_conf]
+    if not links:
+        return []
+    strongest = max(links, key=lambda ln: ln.confidence)
+    floor = strongest.confidence - OWNER_WINDOW - 1e-9
+    owners = list(dict.fromkeys(ln.node_id for ln in links if ln.confidence >= floor))
+    return owners if len(owners) <= MAX_RULE_OWNERS else [strongest.node_id]
+
+
 def cards_for(node_id: str, cards: list[RuleCard], min_conf: float = 0.5) -> list[RuleCard]:
-    """Cards that link `node_id` with at least `min_conf` confidence."""
-    return [c for c in cards
-            if any(ln.node_id == node_id and ln.confidence >= min_conf for ln in c.links)]
+    """Cards that `node_id` owns (see `rule_owners`)."""
+    return [c for c in cards if node_id in rule_owners(c, min_conf)]
