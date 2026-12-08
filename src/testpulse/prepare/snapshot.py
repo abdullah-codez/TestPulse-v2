@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -34,13 +35,49 @@ def assert_outside_repo(repo_path: Path, destination: Path) -> None:
             "TESTPULSE_WORKSPACE_DIR somewhere outside it.")
 
 
+def _git_files(repo: Path) -> list[str] | None:
+    """The files git would keep: tracked plus untracked ones that are not ignored, relative to
+    `repo`. None when `repo` is not inside a git work tree (or git is missing)."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return [p for p in proc.stdout.decode("utf-8", errors="replace").split("\0") if p]
+
+
+def _ignored(rel: str) -> bool:
+    parts = rel.split("/")
+    return any(_IGNORE(str(i), [part]) for i, part in enumerate(parts))
+
+
 def create_snapshot(repo_path: Path, dest: Path) -> Path:
+    """Copy the repo. In a git work tree only the files git keeps are copied, so ignored
+    secrets, build output and local data never reach the knowledge base or a model."""
     source = Path(repo_path).resolve()
     if not source.is_dir():
         raise ClientRepoError(f"repository not found: {source}")
     assert_outside_repo(source, dest)
-    shutil.copytree(source, dest, dirs_exist_ok=True, ignore=_IGNORE)
-    return Path(dest)
+    files = _git_files(source)
+    if files is None:
+        shutil.copytree(source, dest, dirs_exist_ok=True, ignore=_IGNORE)
+        return Path(dest)
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    for rel in files:
+        origin = source / rel
+        if _ignored(rel) or not origin.exists():  # deleted in the work tree
+            continue
+        target = dest / rel
+        if origin.is_dir():  # a submodule
+            shutil.copytree(origin, target, dirs_exist_ok=True, ignore=_IGNORE)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(origin, target)
+    return dest
 
 
 def _file_hashes(repo: Path) -> dict[str, str]:

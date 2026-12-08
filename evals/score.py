@@ -26,6 +26,7 @@ from testpulse.kb.knowledge_base import KnowledgeBase
 from testpulse.models import Candidate
 from testpulse.prepare.setup_file import dummy_env, support_files
 from testpulse.sandbox.runner import LocalSandbox
+from testpulse.workspace_lock import WorkspaceBusy, workspace_lock
 
 DEFAULT_KEY = Path(__file__).with_name("shoplite_answer_key.json")
 
@@ -168,13 +169,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--answer-key", type=Path, default=DEFAULT_KEY)
     args = parser.parse_args(argv)
     settings = get_settings()
+    try:  # never alongside a run or the test suite on the same workspace (M4 ledger damage)
+        with workspace_lock("score", settings):
+            return _score(args, settings)
+    except WorkspaceBusy as exc:
+        raise SystemExit(f"error: {exc}") from None
+
+
+def _score(args: argparse.Namespace, settings: Settings) -> int:
     key = json.loads(args.answer_key.read_text(encoding="utf-8"))
     ledger.run_cost(args.run)  # creates the ledger tables if needed
     with session_scope() as session:
         run = session.get(Run, args.run)
         if run is None:
             raise SystemExit(f"unknown run: {args.run}")
-        repo, workspace_id = run.repo_path, run.workspace_id
+        workspace_id = run.workspace_id
     run_dir = settings.workspace_dir / "runs" / args.run
     modules = collect_modules(run_dir, settings.workspace_dir / "suites" / workspace_id, args.run)
     if not modules:
@@ -182,7 +191,8 @@ def main(argv: list[str] | None = None) -> int:
     snapshot = run_dir / "snapshot"
     tp_setup = (settings.workspace_dir / "setup" / workspace_id / "tp_setup.py").read_text(
         encoding="utf-8")
-    kb = KnowledgeBase(repo, kb_root=settings.kb_dir, qdrant_path=settings.qdrant_path)
+    kb = KnowledgeBase(snapshot, kb_root=settings.kb_dir, qdrant_path=settings.qdrant_path,
+                       workspace_id=workspace_id)
     env = dummy_env(derive_test_harness(kb.graph, snapshot))
     with tempfile.TemporaryDirectory(prefix="tp_score_") as work:
         variants = build_variants(snapshot, key["bugs"], Path(work))

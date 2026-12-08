@@ -30,13 +30,22 @@ def new_run_id() -> str:
 
 
 def start_run(kind: str, repo_path: str, workspace_id: str, profile: str,
-              run_id: str | None = None) -> str:
-    """A given `run_id` that already exists is reopened (a resumed run repeats its first step)."""
+              run_id: str | None = None, status: str = "running") -> str:
+    """A given `run_id` that already exists is reopened (a resumed run repeats its first step).
+    The API registers a run as `queued` before it starts."""
     run_id = run_id or new_run_id()
     with session_scope() as s:
         s.merge(Run(run_id=run_id, kind=kind, repo_path=str(repo_path),
-                    workspace_id=workspace_id, profile=profile, status="running"))
+                    workspace_id=workspace_id, profile=profile, status=status))
     return run_id
+
+
+def fail_runs_with_status(status: str, error: str) -> int:
+    """Mark every run left in `status` as failed (its process is gone)."""
+    with session_scope() as s:
+        result = s.execute(update(Run).where(Run.status == status).values(
+            status="failed", error=error, finished_at=datetime.now(UTC)))
+        return result.rowcount or 0
 
 
 def finish_run(run_id: str, status: str, cost_usd: float, report_path: str | None = None,

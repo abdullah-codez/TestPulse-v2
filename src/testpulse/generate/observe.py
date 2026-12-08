@@ -33,17 +33,27 @@ def _offset(line_starts: list[int], lineno: int, col: int) -> int:
 MASK = "<VALUE TO PREDICT>"
 
 
+def _drop_prose(tree: ast.AST) -> None:
+    """Remove docstrings and other bare string statements (the Writer's words after reading
+    the code) from every function and class body; string arguments stay, they are inputs."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Module):
+            body = [s for s in node.body
+                    if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)
+                            and isinstance(s.value.value, str))]
+            node.body = body or [ast.Pass()]
+
+
 def mask_observe(test: GeneratedTest) -> str:
     """The test as the oracle sees it: the value is hidden, the observed expression is named.
 
-    Comments, the docstring, the decorators and the test's name are the Writer's words after
-    reading the code, so they are left out.
+    Comments, docstrings (of the test and of its helpers), the decorators and the test's name
+    are the Writer's words after reading the code, so they are left out.
     """
     module = ast.parse(test.source)
     function = next(n for n in module.body if isinstance(n, ast.FunctionDef))
     function.name, function.decorator_list = "test_case", []
-    if ast.get_docstring(function) is not None:
-        function.body = function.body[1:]
+    _drop_prose(function)
     observed = ""
     for statement in function.body:
         if isinstance(statement, ast.Expr) and is_observe(statement.value):
@@ -53,7 +63,9 @@ def mask_observe(test: GeneratedTest) -> str:
     imports = [e for e in test.imports if e.startswith(("import ", "from "))]
     text = "\n".join(imports)
     for helper in helpers:
-        text += "\n\n" + ast.unparse(ast.parse(helper))
+        tree = ast.parse(helper)
+        _drop_prose(tree)
+        text += "\n\n" + ast.unparse(tree)
     text += "\n\n" + ast.unparse(function)
     return text.replace("observe(__TP_MASK__)",
                         f"observe({MASK})  # the value of: {observed}").strip()

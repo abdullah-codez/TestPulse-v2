@@ -6,7 +6,8 @@ host, which stops DNS rebinding."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import structlog
@@ -15,7 +16,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from testpulse import service
+from testpulse import ledger, service
 from testpulse.config import get_settings
 
 logger = structlog.get_logger(__name__)
@@ -43,8 +44,15 @@ def _in_background(run_id: str, work: Callable[[], object]) -> None:
         service.fail_run(run_id, f"{type(exc).__name__}: {exc}")
 
 
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # runs queued by an API process that has stopped will never start
+    ledger.fail_runs_with_status("queued", "interrupted: the API process that queued it stopped")
+    yield
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title="TestPulse")
+    app = FastAPI(title="TestPulse", lifespan=_lifespan)
     host = get_settings().api_host
     allowed = ["127.0.0.1", "localhost", "testserver"]
     if host not in ("0.0.0.0", "::"):
@@ -96,7 +104,7 @@ def create_app() -> FastAPI:
 
     @app.get("/runs/{run_id}/findings")
     def findings(run_id: str) -> list[dict]:
-        if service.get_run(run_id)["status"] == "running":
+        if service.get_run(run_id)["status"] in ("queued", "running"):
             raise HTTPException(409, "the run is not finished yet")
         return service.get_findings(run_id)
 

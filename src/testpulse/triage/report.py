@@ -34,6 +34,7 @@ def build_findings(run_id: str, candidates: list[Candidate], ctx: LadderContext)
                                f"{candidate.rule.rule_id}): {_one_line(result.dropped_reason)}")
         else:
             findings.append(result.finding)
+    findings = merge_findings(findings, ctx.dropped)
     if findings and ctx.run_dir is not None:
         folder = (ctx.run_dir / "finding_tests").resolve()
         folder.mkdir(parents=True, exist_ok=True)
@@ -44,6 +45,23 @@ def build_findings(run_id: str, candidates: list[Candidate], ctx: LadderContext)
             file.write_text(finding.test_code, encoding="utf-8")
             finding.run_command = f'python -m pytest "{file}"'
     return sorted(findings, key=lambda f: (TIERS.index(f.tier), f.target, f.id))
+
+
+def merge_findings(findings: list[Finding], notes: list[str]) -> list[Finding]:
+    """One finding per (target, rule): several failing tests of one rule on one function are
+    one problem. The strongest is kept (tier, then judge score); the others are noted."""
+    def rank(f: Finding) -> tuple:
+        return (TIERS.index(f.tier), -(f.judge_score if f.judge_score is not None else -2), f.id)
+
+    kept: dict[tuple[str, str], Finding] = {}
+    for finding in sorted(findings, key=rank):
+        key = (finding.target, finding.rule_id)
+        if key in kept:
+            notes.append(f"{finding.id} merged into {kept[key].id}: same function and rule "
+                         f"(expected {finding.expected}, observed {finding.observed})")
+        else:
+            kept[key] = finding
+    return list(kept.values())
 
 
 def _one_line(text: str | None) -> str:
@@ -82,7 +100,8 @@ def _findings_section(findings: list[Finding], env: dict[str, str]) -> list[str]
     return out
 
 
-def _changes_section(verdicts: list[ChangeVerdict], updates: list[dict]) -> list[str]:
+def _changes_section(verdicts: list[ChangeVerdict], updates: list[dict],
+                     unaccepted: list[dict] | None = None) -> list[str]:
     out = ["", f"## Behaviour changes ({len(verdicts)})"]
     if not verdicts:
         out += ["", "No saved test changed its value."]
@@ -92,6 +111,14 @@ def _changes_section(verdicts: list[ChangeVerdict], updates: list[dict]) -> list
             out += ["", f"### {label} ({len(group)})"]
             out += [f"- `{v.target}` / `{v.test_name}`: `{v.old_value}` -> `{v.new_value}`. "
                     f"{_one_line(v.reason)}" for v in group]
+    if unaccepted:
+        out += ["", f"### Already different on base ({len(unaccepted)})", "",
+                "These saved tests fail on the base code too: a difference reported earlier and "
+                "not fixed, or code changed without a TestPulse run. The saved suite keeps the "
+                "last accepted behaviour until a snapshot run or an `intended` change replaces it."]
+        out += [f"- `{u['target']}` / `{u['test_name']}`"
+                + (" (rule test)" if u.get("rule_test") else "")
+                + f": base {u['on_base']}; head {u['on_head']}" for u in unaccepted]
     if updates:
         out += ["", "### Saved suites updated"]
         out += [f"- `{u['target']}`: {u['reason']}" for u in updates]
@@ -151,7 +178,7 @@ def write_report(run_id: str, state: dict, findings: list[Finding],
         out += [f"Change: `{state['base_ref']}` -> `{state['head_ref']}`. Task: "
                 f"{_one_line(state.get('task_statement'))}"]
         out += _changes_section([ChangeVerdict.model_validate(v) for v in state.get("verdicts", [])],
-                                state.get("suite_updates", []))
+                                state.get("suite_updates", []), state.get("unaccepted", []))
     out += _findings_section(findings, state.get("run_env", {}))
     out += _targets_section(results, scopes)
     out += _open_section(results)

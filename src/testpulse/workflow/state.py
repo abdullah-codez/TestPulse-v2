@@ -38,7 +38,8 @@ class ChangeState(TypedDict, total=False):
     base_dir: str
     head_dir: str
     snapshot_dir: str  # = head_dir, what triage and the report work on
-    setup_dir: str
+    setup_dir: str  # head's setup file (and the report's)
+    base_setup_dir: str  # base's own setup file, or head's when base's could not be made
     changed_nodes: list[str]
     affected_nodes: list[str]  # direct callers of a changed function
     diffs: dict[str, str]  # file -> unified diff
@@ -46,6 +47,7 @@ class ChangeState(TypedDict, total=False):
     obligations: dict[str, list[dict]]
     baseline_results: Annotated[list[dict], operator.add]
     behaviour_changes: list[dict]
+    unaccepted: list[dict]  # saved tests that already fail on base: a difference not yet accepted
     carry: dict[str, list[dict]]  # node_id -> rule tests of its old suite that pass on head
     verdicts: list[dict]
     suite_updates: Annotated[list[dict], operator.add]

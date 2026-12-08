@@ -21,6 +21,7 @@ from testpulse.prepare.snapshot import assert_outside_repo, create_snapshot, syn
 from testpulse.sandbox.runner import make_runner
 from testpulse.service import verify_change, verify_snapshot
 from testpulse.workflow.snapshot_graph import results_table, run_plan
+from testpulse.workspace_lock import WorkspaceBusy, workspace_lock
 
 
 def _configure_logging(level: str) -> None:
@@ -46,7 +47,7 @@ def prepare(repo: Path, backend: str | None) -> int:
         snapshot = create_snapshot(repo, settings.workspace_dir / "runs" / run_id / "snapshot")
         print(f"run: {run_id}")
 
-        kb = sync_knowledge_base(repo, settings)
+        kb = sync_knowledge_base(snapshot, settings, workspace_id=compute_workspace_id(repo))
         graph, stats = kb.graph, kb.sync_stats
         routes = sum(1 for _, d in graph.nodes(data=True) if d.get("is_entry_point"))
         print(f"knowledge base: {graph.number_of_nodes()} nodes, {graph.number_of_edges()} edges, "
@@ -117,7 +118,7 @@ def rules(repo: Path) -> int:
     status, error = "failed", None
     try:
         snapshot = create_snapshot(repo, settings.workspace_dir / "runs" / run_id / "snapshot")
-        kb = sync_knowledge_base(repo, settings)
+        kb = sync_knowledge_base(snapshot, settings, workspace_id=compute_workspace_id(repo))
         router = LLMRouter(settings, run_id=run_id, budget=Budget(settings.run_budget_usd))
         cards = build_rulebook(kb, snapshot, router, settings)
         _say(f"run: {run_id}")
@@ -304,11 +305,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "snapshot":
         return snapshot_run(args.repo_path, args.targets, args.profile, args.backend,
                             args.eval_name)
-    if args.command == "rules":
-        return rules(args.repo_path)
-    if args.command == "plan":
-        return plan(args.repo_path, args.targets, args.max_targets, args.backend)
-    return prepare(args.repo_path, args.backend)
+    try:  # snapshot and change take the workspace lock in service.py
+        with workspace_lock(args.command):
+            if args.command == "rules":
+                return rules(args.repo_path)
+            if args.command == "plan":
+                return plan(args.repo_path, args.targets, args.max_targets, args.backend)
+            return prepare(args.repo_path, args.backend)
+    except WorkspaceBusy as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

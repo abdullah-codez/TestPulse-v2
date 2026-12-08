@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+import structlog
 from pydantic import BaseModel, Field
 
 from testpulse.generate.writer import assemble_module
@@ -17,12 +18,15 @@ from testpulse.kb.knowledge_base import KnowledgeBase
 from testpulse.llm.prompts import render
 from testpulse.llm.router import BudgetExceeded, LLMError, LLMRouter
 from testpulse.models import Candidate, Finding, RuleCard, Target, Tier
+from testpulse.prepare.rulebook import numbers_in
 
 FALSE_ALARM_FLAGS = ("float_value", "time_or_id_like", "layer_mismatch", "weak_link",
                      "conflicting_rule")
 _ISO_DATETIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
 _LONG_HEX = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32,}(?![0-9a-fA-F])")
 _MIN_LINK = 0.6
+
+logger = structlog.get_logger(__name__)
 
 
 class TriageJudgeOut(BaseModel):
@@ -84,8 +88,38 @@ def _same_value(a: str, b: str) -> bool:
         return a == b
 
 
+def _literal(text: str):
+    try:
+        return ast.literal_eval(text)
+    except (ValueError, SyntaxError):
+        return text
+
+
+def example_backed(c: Candidate) -> bool:
+    """The oracle's `from_example` claim, checked: some example of the card gives the expected
+    value, and the numbers of its input are in the test."""
+    expected = _literal(c.expected_repr)
+    test_numbers = numbers_in(c.test.source)
+    for example in c.rule.examples:
+        if not numbers_in(example.input) <= test_numbers:
+            continue
+        output = example.output.lower()
+        if isinstance(expected, bool) or expected is None:
+            matched = str(expected).lower() in output
+        elif isinstance(expected, int | float):
+            matched = float(expected) in numbers_in(example.output)
+        elif isinstance(expected, str):
+            matched = bool(expected.strip()) and expected.strip().lower() in output
+        else:  # a container: every number the example gives is in the expected value
+            wanted = numbers_in(example.output)
+            matched = bool(wanted) and wanted <= numbers_in(c.expected_repr)
+        if matched:
+            return True
+    return False
+
+
 def answer_strength(c: Candidate) -> str:
-    if c.test.from_example:
+    if c.test.from_example and example_backed(c):
         return "example"
     if not c.oracle_samples:
         return "single"
@@ -223,7 +257,30 @@ def assign_tier(strength: str, flags: list[str], score: float) -> Tier | None:
     return "confirmed" if strength == "example" and not flagged else "high"
 
 
+def _finding(c: Candidate, tier: Tier, file: str, line: int | None, strength: str,
+             flags: list[str], score: float | None, reason: str) -> Finding:
+    return Finding(
+        id=f"F-{c.id.removeprefix('C-')}", tier=tier, target=c.target, file=file, line=line,
+        rule_id=c.rule.rule_id, rule_quote=c.rule.quote, doc_location=c.rule.doc_location,
+        expected=c.expected_repr, observed=c.observed_repr, derivation=c.test.derivation or "",
+        strength=strength, flags=flags, judge_score=score, judge_reason=reason,
+        test_code=assemble_module([c.test]), run_command="", log_tail=c.failure.message)
+
+
 def run_ladder(c: Candidate, ctx: LadderContext) -> LadderResult:
+    """Never raises: a candidate whose ladder fails is reported as `needs_decision`, so one
+    unexpected error neither ends the run nor hides a possible bug."""
+    try:
+        return _climb(c, ctx)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("ladder.failed", candidate=c.id, error=str(exc)[:300])
+        return LadderResult(_finding(
+            c, "needs_decision", c.target.split("::")[0], None, "single", ["ladder_error"], None,
+            f"the evidence ladder failed ({type(exc).__name__}: {str(exc)[:200]}); "
+            "judge this one by hand"), None)
+
+
+def _climb(c: Candidate, ctx: LadderContext) -> LadderResult:
     ok, why = structure_ok(c)
     if not ok:
         return LadderResult(None, f"structure: {why}")
@@ -238,10 +295,5 @@ def run_ladder(c: Candidate, ctx: LadderContext) -> LadderResult:
     tier = assign_tier(strength, flags, 0.0 if score is None else score)
     if tier is None:
         return LadderResult(None, f"judge {score:g} with {', '.join(flags)}: {reason}")
-    return LadderResult(Finding(
-        id=f"F-{c.id.removeprefix('C-')}", tier=tier, target=c.target, file=loc["file"],
-        line=loc["line"], rule_id=c.rule.rule_id, rule_quote=c.rule.quote,
-        doc_location=c.rule.doc_location, expected=c.expected_repr, observed=c.observed_repr,
-        derivation=c.test.derivation or "", strength=strength, flags=flags, judge_score=score,
-        judge_reason=reason, test_code=assemble_module([c.test]), run_command="",
-        log_tail=c.failure.message), None)
+    return LadderResult(_finding(c, tier, loc["file"], loc["line"], strength, flags, score,
+                                 reason), None)

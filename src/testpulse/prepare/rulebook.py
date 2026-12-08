@@ -85,6 +85,41 @@ def _quoted(quote: str, source: str) -> bool:
     return bool(lines) and (_plain(quote) in source or all(line in source for line in lines))
 
 
+_NUMBER = re.compile(r"\d[\d,_]*(?:\.\d+)?")
+
+
+def numbers_in(text: str) -> set[float]:
+    """The numbers written in a text ("1,007" and "1007" are the same number)."""
+    found = set()
+    for token in _NUMBER.findall(text):
+        try:
+            found.add(float(token.replace(",", "").replace("_", "")))
+        except ValueError:
+            continue
+    return found
+
+
+def documented_examples(examples: list[RuleExample], section_text: str) -> list[RuleExample]:
+    """The examples the section really gives. The rule reader is asked to copy them, but only
+    the quote was checked; an invented example would make a guess look documented. A side of
+    an example counts as found when its text is in the section, or when every number it
+    holds is written there."""
+    source = _plain(section_text).lower()
+    numbers = numbers_in(section_text)
+
+    def found(part: str) -> bool:
+        plain = _plain(part).lower()
+        if not plain:
+            return False
+        held = numbers_in(part)
+        return plain in source or (bool(held) and held <= numbers)
+
+    kept = [e for e in examples if found(e.input) and found(e.output)]
+    if len(kept) < len(examples):
+        logger.warning("rulebook.example_not_found", dropped=len(examples) - len(kept))
+    return kept
+
+
 def doc_sections(kb: KnowledgeBase, snapshot_dir: Path) -> list[DocSection]:
     """One entry per documentation heading section of the snapshot."""
     root = Path(snapshot_dir).resolve()
@@ -227,7 +262,8 @@ def build_rulebook(kb: KnowledgeBase, snapshot_dir: Path, router: LLMRouter,
             if not isinstance(result, LLMError):
                 cached[section.section_hash] = result
 
-    current = {s.section_hash: [c.model_copy(update={"doc_location": s.location})
+    current = {s.section_hash: [c.model_copy(update={
+        "doc_location": s.location, "examples": documented_examples(c.examples, s.text)})
                                 for c in cached[s.section_hash]]
                for s in sections if s.section_hash in cached}
     path.parent.mkdir(parents=True, exist_ok=True)

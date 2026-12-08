@@ -39,12 +39,11 @@ logger = structlog.get_logger(__name__)
 
 
 def _knowledge_base(state: SnapshotState | TargetTask, settings: Settings) -> KnowledgeBase:
-    """The knowledge base `prepare` built, loaded from disk. A change run's code lives in an
-    export, so it names the knowledge base."""
-    kb_id = state.get("kb_id") or ("base_ref" in state and state["workspace_id"]) or None
-    return KnowledgeBase(state["snapshot_dir"] if kb_id else state["repo_path"],
-                         kb_root=settings.kb_dir, qdrant_path=settings.qdrant_path,
-                         workspace_id=kb_id)
+    """The knowledge base `prepare` built, loaded from disk. It is built from the run's copy of
+    the code (never the repository itself) and named after the repository."""
+    return KnowledgeBase(state["snapshot_dir"], kb_root=settings.kb_dir,
+                         qdrant_path=settings.qdrant_path,
+                         workspace_id=state.get("kb_id") or state["workspace_id"])
 
 
 def _router(run_id: str, settings: Settings) -> LLMRouter:
@@ -57,7 +56,7 @@ def _prepare(state: SnapshotState, settings: Settings) -> dict:
     workspace_id = compute_workspace_id(repo)
     ledger.start_run("snapshot", str(repo), workspace_id, state["profile"], run_id=run_id)
     snapshot = create_snapshot(repo, settings.workspace_dir / "runs" / run_id / "snapshot")
-    kb = sync_knowledge_base(repo, settings)
+    kb = sync_knowledge_base(snapshot, settings, workspace_id=workspace_id)
     result = build_setup_file(
         kb, snapshot, lambda: make_runner(None, settings=settings, run_id=run_id),
         _router(run_id, settings), settings)
@@ -97,6 +96,20 @@ def _line_coverage(job: TargetJob) -> float:
     return round(len(lines & set(job.coverage.executed_lines)) / len(lines), 3)
 
 
+def _carry_rule_tests(job: TargetJob, tests: list[GeneratedTest]) -> None:
+    """Rule tests from the saved suite that still pass are kept unchanged (never re-written),
+    and each closes one open item of its rule, so that rule is not hunted again."""
+    for test in tests:
+        job.tests[test.name] = test
+        job.kept.append(test.name)
+        item = next((o for o in sorted(job.obligations.values(), key=lambda o: int(o.id[1:]))
+                     if o.kind == "rule" and o.status == "open" and test.rule_id
+                     and o.rule_id == test.rule_id), None)
+        if item is not None:
+            item.status, item.test_names = "closed", [test.name]
+            item.reason = "kept from the saved suite: still passes"
+
+
 def target_worker(task: TargetTask, settings: Settings) -> dict:
     """Protect and rule tests for one target. A failing target never stops the run."""
     started = time.monotonic()
@@ -131,10 +144,7 @@ def target_worker(task: TargetTask, settings: Settings) -> dict:
             tp_setup=tp_setup,
             deadline_ts=task["deadline_ts"],
         )
-        for raw in task.get("carry", []):  # rule tests that still pass: kept as they are
-            test = GeneratedTest.model_validate(raw)
-            job.tests[test.name] = test
-            job.kept.append(test.name)
+        _carry_rule_tests(job, [GeneratedTest.model_validate(raw) for raw in task.get("carry", [])])
         try:
             if mode == "hunt":  # the saved suite stays as it is
                 hunt_rules(job)

@@ -12,9 +12,10 @@ from testpulse.generate.suite_store import suite_index
 from testpulse.kb.knowledge_base import compute_workspace_id
 from testpulse.workflow.change_graph import run_change
 from testpulse.workflow.snapshot_graph import run_snapshot, summaries
+from testpulse.workspace_lock import workspace_lock
 
 # One run at a time per process: runs share the workspace's knowledge base and vector store,
-# which cannot be written by two runs at once.
+# which cannot be written by two runs at once. `workspace_lock` does the same across processes.
 _RUN_LOCK = threading.Lock()
 
 
@@ -34,7 +35,7 @@ def verify_snapshot(repo_path: str, targets: list[str] | None = None, profile: s
                     *, run_id: str | None = None, settings: Settings | None = None) -> dict:
     """Check the code as it is now: protect tests and rule checks for every planned target."""
     settings = settings or get_settings()
-    with _RUN_LOCK:
+    with _RUN_LOCK, workspace_lock("snapshot run", settings):
         started = time.monotonic()
         state = run_snapshot(repo_path, settings, targets, profile, run_id=run_id)
         return _result(state, started)
@@ -46,24 +47,25 @@ def verify_change(repo_path: str, base_ref: str, head_ref: str, task_statement: 
     """Check a change: which saved behaviour changed, whether the task asked for it, and
     whether the changed functions still follow the documented rules."""
     settings = settings or get_settings()
-    with _RUN_LOCK:
+    with _RUN_LOCK, workspace_lock("change run", settings):
         started = time.monotonic()
         state = run_change(repo_path, settings, base_ref, head_ref, task_statement, profile,
                            run_id=run_id)
         return {**_result(state, started), "verdicts": state.get("verdicts") or [],
-                "suite_updates": state.get("suite_updates") or []}
+                "suite_updates": state.get("suite_updates") or [],
+                "unaccepted": state.get("unaccepted") or []}
 
 
 def register_run(kind: str, repo_path: str, profile: str | None = None,
                  settings: Settings | None = None) -> str:
-    """Check the request and put the run in the ledger before it starts, so its id can be
-    given out at once."""
+    """Check the request and put the run in the ledger as `queued` before it starts, so its id
+    can be given out at once."""
     settings = settings or get_settings()
     repo = Path(repo_path).resolve()
     if not repo.is_dir():
         raise FileNotFoundError(f"repository not found: {repo}")
     return ledger.start_run(kind, str(repo), compute_workspace_id(repo),
-                            settings.profile(profile).name)
+                            settings.profile(profile).name, status="queued")
 
 
 def fail_run(run_id: str, error: str) -> None:

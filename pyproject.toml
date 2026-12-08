@@ -29,6 +29,8 @@ dependencies = [
     "networkx>=3.3",
     "qdrant-client>=1.10",
     "structlog>=24.2",
+    # cross-process workspace lock (already installed with qdrant-client)
+    "portalocker>=2.7",
 ]
 
 [project.optional-dependencies]

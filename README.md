@@ -26,6 +26,14 @@ repository under test is only read.
 `.env` and `.testpulse/` are taken from the TestPulse folder itself, wherever the command is
 started; set `TESTPULSE_HOME` to use another folder.
 
+One process at a time works on a workspace: a run (CLI, API or MCP), `prepare`, `rules`,
+`plan` and `evals/score.py` hold `.testpulse/workspace.lock`, and a second one stops at once
+with "workspace ... is in use". Every Claude Code session starts its own MCP server; to run
+two at once, give each its own `TESTPULSE_HOME`.
+
+In a git repository only the files git keeps are copied (tracked, plus untracked files that
+`.gitignore` does not exclude); `.env*` and database files are always left out.
+
 ## MCP server (Claude Code and other agents)
 
 Register it once with Claude Code, using the full path of this checkout's Python. On this

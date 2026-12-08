@@ -11,6 +11,7 @@ There is no fallback from docker to local.
 
 from __future__ import annotations
 
+import ast
 import io
 import itertools
 import json
@@ -80,13 +81,36 @@ def _node_ids(files: dict[str, str], select: list[str]) -> list[str]:
     return [f"{where[n]}::{n}" for n in select]
 
 
+_PRIMITIVES = (int, float, str, bool, type(None), list, tuple, dict)
+
+
+def _is_primitive_literal(text: str) -> bool:
+    """Checked again here: the `ok` flag comes from inside the sandbox, and these values are
+    written into tests that people may run on their own machine."""
+    try:
+        value = ast.literal_eval(text)
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        return False
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if not isinstance(item, _PRIMITIVES):
+            return False
+        if isinstance(item, list | tuple):
+            stack.extend(item)
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+    return True
+
+
 def _read_observed(text: str | None) -> tuple[dict[str, list[str]], dict[str, str]]:
     observed: dict[str, list[tuple[int, str]]] = {}
     errors: dict[str, str] = {}
     for line in (text or "").splitlines():
         row = json.loads(line)
         observed.setdefault(row["test"], []).append((row["index"], row["repr"]))
-        if not row["ok"]:
+        if not row["ok"] or not _is_primitive_literal(str(row["repr"])):
             errors.setdefault(row["test"], row["repr"])
     return {t: [r for _, r in sorted(v)] for t, v in observed.items()}, errors
 

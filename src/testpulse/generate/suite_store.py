@@ -39,7 +39,9 @@ def save_suite(job: TargetJob, workspace_id: str, run_id: str) -> Path:
     path.write_text(assemble_module(tests), encoding="utf-8")
     entry = {"node_id": node_id, "ast_hash": job.target.ast_hash,
              "rule_hash": rule_hash(job.cards), "tests": [t.name for t in tests],
-             "kinds": {t.name: t.kind for t in tests}, "run_id": run_id}
+             "kinds": {t.name: t.kind for t in tests},
+             "rule_ids": {t.name: t.rule_id for t in tests if t.pinned and t.rule_id},
+             "run_id": run_id}
     with _LOCK:
         index = _read_index(directory)
         index[slug] = entry
@@ -61,7 +63,9 @@ def rehash_suite(workspace_id: str, node_id: str, ast_hash: str, settings: Setti
         if entry is None or entry["ast_hash"] == ast_hash:
             return
         entry["ast_hash"] = ast_hash
-        (directory / "index.json").write_text(json.dumps(index, indent=2), encoding="utf-8")
+        temp = directory / "index.tmp"
+        temp.write_text(json.dumps(index, indent=2), encoding="utf-8")
+        temp.replace(directory / "index.json")
         ledger.set_suite_hash(workspace_id, node_id, ast_hash)
 
 

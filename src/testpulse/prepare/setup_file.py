@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -230,8 +231,12 @@ def _user_prompt(inputs: _Inputs, previous: str | None, error: str | None) -> st
 
 def build_setup_file(kb: KnowledgeBase, snapshot_dir: Path,
                      runner_factory: Callable[[], SandboxRunner], router: LLMRouter,
-                     settings: Settings, *, max_repairs: int = 2) -> SetupResult:
-    """Write `tp_setup.py` for the repo and accept it only when the smoke test passes."""
+                     settings: Settings, *, max_repairs: int = 2,
+                     seed_dir: Path | None = None) -> SetupResult:
+    """Write `tp_setup.py` for the repo and accept it only when the smoke test passes.
+
+    `seed_dir` is another accepted setup (a change run's other side): when it was made from the
+    same inputs it is copied instead of asking the model again."""
     snapshot_dir = Path(snapshot_dir)
     setup_dir = settings.workspace_dir / "setup" / kb.workspace_id
     inputs = _gather_inputs(kb, snapshot_dir)
@@ -243,6 +248,14 @@ def build_setup_file(kb: KnowledgeBase, snapshot_dir: Path,
         sort_keys=True).encode("utf-8")).hexdigest()
 
     saved, hash_file = setup_dir / "tp_setup.py", setup_dir / "inputs_hash.txt"
+    seed_hash = Path(seed_dir or setup_dir) / "inputs_hash.txt"
+    if (seed_dir is not None and Path(seed_dir) != setup_dir and seed_hash.exists()
+            and seed_hash.read_text() == inputs_hash and (Path(seed_dir) / "tp_setup.py").exists()
+            and not (hash_file.exists() and hash_file.read_text() == inputs_hash)):
+        setup_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("tp_setup.py", "test_tp_smoke.py", "inputs_hash.txt"):
+            if (Path(seed_dir) / name).exists():
+                shutil.copyfile(Path(seed_dir) / name, setup_dir / name)
     if saved.exists() and hash_file.exists() and hash_file.read_text() == inputs_hash:
         return SetupResult(True, setup_dir, saved.read_text(encoding="utf-8"), 0, cached=True,
                            extra_env=env, models=inputs.models)

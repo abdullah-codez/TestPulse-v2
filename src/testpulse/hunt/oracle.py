@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,11 +32,20 @@ class OracleInput:  # the ONLY things the oracle may see
     docstring: str | None
 
 
-def oracle_input_for(job: TargetJob, twin: GeneratedTest) -> OracleInput:
-    function = function_node(job)
+def blind_signature(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    """The signature with every default value shown as `...`: a default is a value from the
+    implementation (`threshold=6000`), which the oracle must not see."""
+    args = copy.deepcopy(function.args)
+    args.defaults = [ast.Constant(value=...) for _ in args.defaults]
+    args.kw_defaults = [None if d is None else ast.Constant(value=...) for d in args.kw_defaults]
     returns = f" -> {ast.unparse(function.returns)}" if function.returns else ""
     keyword = "async def" if isinstance(function, ast.AsyncFunctionDef) else "def"
-    signature = f"{keyword} {function.name}({ast.unparse(function.args)}){returns}"
+    return f"{keyword} {function.name}({ast.unparse(args)}){returns}"
+
+
+def oracle_input_for(job: TargetJob, twin: GeneratedTest) -> OracleInput:
+    function = function_node(job)
+    signature = blind_signature(function)
     rule = next(c for c in job.cards if c.rule_id == twin.rule_id)
     return OracleInput(rule=rule, masked_test=mask_observe(twin), signature=signature,
                        docstring=ast.get_docstring(function))

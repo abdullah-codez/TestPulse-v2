@@ -59,15 +59,27 @@ def _prepare_change(state: ChangeState, settings: Settings) -> dict:
         head = create_snapshot(repo, run_dir / "head")
     else:
         head = export_ref(repo, state["head_ref"], run_dir / "head")
-    sync_knowledge_base(base, settings, workspace_id=_base_id(workspace_id))
+    base_kb = sync_knowledge_base(base, settings, workspace_id=_base_id(workspace_id))
     kb = sync_knowledge_base(head, settings, workspace_id=workspace_id)
-    result = build_setup_file(
-        kb, head, lambda: make_runner(None, settings=settings, run_id=run_id),
-        _router(run_id, settings), settings)
+    router = _router(run_id, settings)
+
+    def runner():
+        return make_runner(None, settings=settings, run_id=run_id)
+
+    # each side runs with the setup file made for its own models and factories; a side whose
+    # inputs match an accepted setup (an earlier snapshot, or the other side) reuses it
+    repo_setup = settings.workspace_dir / "setup" / workspace_id
+    base_result = build_setup_file(base_kb, base, runner, router, settings, seed_dir=repo_setup)
+    result = build_setup_file(kb, head, runner, router, settings,
+                              seed_dir=base_result.setup_dir if base_result.ok else None)
     update = {"workspace_id": workspace_id, "base_dir": str(base), "head_dir": str(head),
-              "snapshot_dir": str(head), "setup_dir": str(result.setup_dir)}
+              "snapshot_dir": str(head), "setup_dir": str(result.setup_dir),
+              "base_setup_dir": str(base_result.setup_dir if base_result.ok else result.setup_dir)}
     if not result.ok:
         update["errors"] = [f"setup file failed: {result.error}"]
+    elif not base_result.ok:
+        update["notes"] = ["the setup file for base failed, so base uses head's: "
+                           f"{(base_result.error or '')[:300]}"]
     return update
 
 
@@ -79,15 +91,23 @@ def _diff(state: ChangeState, settings: Settings) -> dict:
     cards = []
     if changed:
         cards = build_rulebook(head_kb, head_dir, _router(state["run_id"], settings), settings)
-    callers = [n for n in affected if is_candidate(head_kb.graph, n, cards, head_dir)]
-    if len(callers) > settings.max_targets:
-        notes.append(f"only {settings.max_targets} of {len(callers)} affected callers were checked")
-        callers = callers[: settings.max_targets]
     if not changed:
         notes.append("no function differs between base and head")
-    ids = [*changed, *callers]
-    targets = rank_targets(head_kb.graph, cards, head_kb.hashes, len(ids), ids,
-                           source_root=head_dir) if ids else []
+    testable = [n for n in changed if is_candidate(head_kb.graph, n, cards, head_dir)]
+    if len(testable) < len(changed):
+        notes.append(f"{len(changed) - len(testable)} changed functions are not test targets "
+                     "(trivial without a rule, session providers); their callers are checked")
+    callers = [n for n in affected if is_candidate(head_kb.graph, n, cards, head_dir)]
+    targets = []
+    for group, label in ((testable, "changed functions"), (callers, "affected callers")):
+        ranked = rank_targets(head_kb.graph, cards, head_kb.hashes, len(group), group,
+                              source_root=head_dir) if group else []
+        ranked.sort(key=lambda t: (-t.score, t.node_id))
+        if len(ranked) > settings.max_targets:
+            notes.append(f"only the {settings.max_targets} riskiest of {len(ranked)} {label} "
+                         "were checked (TESTPULSE_MAX_TARGETS)")
+        targets += ranked[: settings.max_targets]
+    callers = [t.node_id for t in targets if t.node_id in set(callers)]
     obligations = {}
     for target in targets:
         items = build_obligations(target, head_dir, cards)
@@ -106,7 +126,9 @@ def _task(state: ChangeState, settings: Settings, side: str, target: dict,
     return TargetTask(
         run_id=state["run_id"], repo_path=state["repo_path"], workspace_id=state["workspace_id"],
         snapshot_dir=state[f"{side}_dir"], profile=state["profile"],
-        setup_dir=state["setup_dir"], target=target, obligations=obligations, budget_usd=budget,
+        setup_dir=state["setup_dir"] if side == "head" else state.get("base_setup_dir",
+                                                                      state["setup_dir"]),
+        target=target, obligations=obligations, budget_usd=budget,
         deadline_ts=state["started_ts"] + settings.run_time_limit_seconds, mode=mode, kb_id=kb_id,
         pool=side, carry=list(carry))
 
@@ -120,19 +142,18 @@ def _left(state: ChangeState, settings: Settings) -> float:
 
 
 def _fan_baseline(state: ChangeState, settings: Settings) -> list[Send] | str:
-    """Functions without a saved suite for their base code get one, written on base."""
+    """Functions without any saved suite get one, written on base.
+
+    A saved suite is never replaced here, even when it was written for older code: it holds
+    the behaviour last accepted (by a snapshot run or an `intended` change), so a regression
+    reported earlier and not fixed keeps failing instead of being recorded as normal."""
     if not state.get("targets"):
         return "replay"
     base_kb = _kb(state, settings, "base")
     base_dir = Path(state["base_dir"])
-    wanted = []
-    for dump in state["targets"]:
-        node = dump["node_id"]
-        if node not in base_kb.graph:
-            continue  # added in head
-        saved = load_suite(state["workspace_id"], node, settings)
-        if saved is None or saved[1]["ast_hash"] != base_kb.hashes.get(node):
-            wanted.append(node)
+    wanted = [dump["node_id"] for dump in state["targets"]
+              if dump["node_id"] in base_kb.graph  # not added in head
+              and load_suite(state["workspace_id"], dump["node_id"], settings) is None]
     if not wanted:
         return "replay"
     cards = load_rulebook(state["workspace_id"], settings)
@@ -162,25 +183,40 @@ def _replay(state: ChangeState, settings: Settings) -> dict:
     suites = [(t, s) for t, s in suites if s is not None]
     if not suites:
         return {"behaviour_changes": [], "carry": {}, "notes": notes}
-    tp_setup = (Path(state["setup_dir"]) / "tp_setup.py").read_text(encoding="utf-8")
-    head_dir = Path(state["head_dir"])
-    env = dummy_env(derive_test_harness(_kb(state, settings, "head").graph, head_dir))
-    pools = {side: get_pool(run_id, settings, Path(state[f"{side}_dir"]), support_files(tp_setup),
-                            env, side) for side in ("base", "head")}
+    setup_dirs = {"base": state.get("base_setup_dir", state["setup_dir"]),
+                  "head": state["setup_dir"]}
+    pools = {}
+    for side in ("base", "head"):
+        code = Path(state[f"{side}_dir"])
+        tp_setup = (Path(setup_dirs[side]) / "tp_setup.py").read_text(encoding="utf-8")
+        env = dummy_env(derive_test_harness(_kb(state, settings, side).graph, code))
+        pools[side] = get_pool(run_id, settings, code, support_files(tp_setup), env, side)
     runners = {side: pool.acquire() for side, pool in pools.items()}
+    unaccepted: list[dict] = []
     try:
         for target, (source, entry) in suites:
             node = target["node_id"]
-            result = replay_suite(runners["base"], runners["head"], node, source, entry)
+            try:
+                result = replay_suite(runners["base"], runners["head"], node, source, entry)
+            except Exception as exc:  # noqa: BLE001 - one suite must not end the run
+                notes.append(f"{node}: replay failed ({type(exc).__name__}: {str(exc)[:300]}); "
+                             "its saved suite was not compared")
+                for side, pool in pools.items():  # a crashed sandbox is not reused
+                    pool.discard(runners.pop(side))
+                for side, pool in pools.items():
+                    runners[side] = pool.acquire()
+                continue
             changes += result.changes
             notes += result.notes
+            unaccepted += result.unaccepted
             carry[node] = [t.model_dump(mode="json") for t in result.rule_tests]
             if result.all_pass:
                 rehash_suite(state["workspace_id"], node, target["ast_hash"], settings)
     finally:
-        for side, pool in pools.items():
-            pool.release(runners[side])
-    return {"behaviour_changes": changes, "carry": carry, "notes": notes}
+        for side, runner in runners.items():
+            pools[side].release(runner)
+    return {"behaviour_changes": changes, "carry": carry, "notes": notes,
+            "unaccepted": unaccepted}
 
 
 def _intent(state: ChangeState, settings: Settings) -> dict:
@@ -204,7 +240,8 @@ def plan_updates(state: ChangeState, settings: Settings) -> list[tuple[dict, str
     """(target, mode, obligations, rule tests to keep) for the work to do on head.
 
     A target with a regression or unclear verdict keeps its saved suite: rewriting it would
-    lock the new value in. A changed function is also checked against its documented rules."""
+    lock the new value in. A changed function is also checked against its documented rules.
+    A rewritten suite keeps the pinned rule tests that still pass on head."""
     work = []
     for target in state.get("targets", []):
         node = target["node_id"]
@@ -214,12 +251,12 @@ def plan_updates(state: ChangeState, settings: Settings) -> list[tuple[dict, str
         rules = [o for o in obligations if o["kind"] == "rule"]
         suspect = bool(verdicts & {"regression", "unclear"})
         missing = load_suite(state["workspace_id"], node, settings) is None
+        carry = state.get("carry", {}).get(node, [])  # rule tests that still pass on head
         if not suspect and ("intended" in verdicts or (changed and missing)):
-            if changed:
-                work.append((target, "full", obligations, []))
+            if changed:  # rules not covered by a carried test are hunted again on head
+                work.append((target, "full", obligations, carry))
             else:
-                work.append((target, "full", _structural(obligations),
-                             state.get("carry", {}).get(node, [])))
+                work.append((target, "full", _structural(obligations), carry))
         elif changed and rules:
             work.append((target, "hunt", rules, []))
     return work

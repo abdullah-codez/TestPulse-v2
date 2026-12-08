@@ -6,6 +6,7 @@ import ast
 import difflib
 import fnmatch
 import io
+import re
 import subprocess
 import tarfile
 from dataclasses import dataclass, field
@@ -182,15 +183,26 @@ class Replay:
     changes: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     rule_tests: list[GeneratedTest] = field(default_factory=list)  # pinned, still passing
+    unaccepted: list[dict] = field(default_factory=list)  # fails on base and on head
     all_pass: bool = False  # the saved suite holds for head as it is
 
 
+_RULE_COMMENT = re.compile(r"#\s*Rule (R-[0-9a-f]+-\d+)")
+
+
 def _suite_tests(source: str, entry: dict, node_id: str) -> dict[str, GeneratedTest]:
+    """The saved tests, with their kind and (for rule tests) the rule they check: from the
+    index, or from the `# Rule <id>` line a pinned test carries."""
     _, tests = parse_module(source, node_id)
-    kinds = entry.get("kinds", {})
-    return {t.name: t.model_copy(update={"kind": kinds.get(t.name, "protect"),
-                                         "pinned": kinds.get(t.name) == "bug_hunt"})
-            for t in tests}
+    kinds, rules = entry.get("kinds", {}), entry.get("rule_ids", {})
+    out = {}
+    for t in tests:
+        pinned = kinds.get(t.name) == "bug_hunt"
+        found = _RULE_COMMENT.search(t.source) if pinned else None
+        out[t.name] = t.model_copy(update={
+            "kind": kinds.get(t.name, "protect"), "pinned": pinned,
+            "rule_id": rules.get(t.name) or (found.group(1) if found else None)})
+    return out
 
 
 def _short(text: str) -> str:
@@ -249,7 +261,12 @@ def replay_suite(base: SandboxRunner, head: SandboxRunner, node_id: str, source:
             continue
         before = on_base.get(name)
         if before is None or before.outcome != "passed":
-            out.notes.append(f"{node_id}: saved test {name} does not pass on base either; ignored")
+            # the saved suite holds the behaviour last accepted; base already differs from it
+            # (a regression reported earlier and not fixed, or code changed outside TestPulse)
+            out.unaccepted.append({
+                "target": node_id, "test_name": name, "rule_test": tests[name].pinned,
+                "on_base": "missing" if before is None else _outcome_text(before),
+                "on_head": _outcome_text(outcome)})
         elif outcome.failure_kind in _BROKEN:
             out.notes.append(f"{node_id}: suite broken on head ({name}: {outcome.failure_kind}: "
                              f"{_short(outcome.message)})")
@@ -271,6 +288,11 @@ def replay_suite(base: SandboxRunner, head: SandboxRunner, node_id: str, source:
                             "old_value": old, "new_value": _short(new),
                             "rule_test": test.pinned})
     return out
+
+
+def _outcome_text(outcome: ExecOutcome) -> str:
+    first = (outcome.message or "").strip().splitlines()
+    return _short(f"{outcome.failure_kind or outcome.outcome}: {first[0] if first else ''}")
 
 
 def _failed_assert(test: GeneratedTest, outcome: ExecOutcome) -> tuple[str, str]:
