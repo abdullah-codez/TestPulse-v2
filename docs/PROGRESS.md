@@ -9,7 +9,7 @@ Update at the end of every session. Keep each entry short: what is done, what is
 | M1 Foundations + Prepare | **done** | 2026-12-08 |
 | M2 Rule Book + Plan | **done** (ranking item partly met, see Known gaps) | 2026-12-08 |
 | M3 Protect tests | **done** (wall-time item not met, see Live run numbers) | 2026-12-08 |
-| M4 Bug-hunting (pass-then-pin) + eval | **done** (4 of 6 in the final run; run-to-run spread 3-4, see Live run numbers) | 2026-12-08 |
+| M4 Bug-hunting (pass-then-pin) + eval | **done** (confirmation run after review: 5 of 6, all by pinned tests; earlier runs 3-4) | 2026-12-08 |
 | M5 Evidence ladder, report, MCP, verify_change | not started | |
 
 ## Decisions
@@ -67,6 +67,8 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - M4: the fix prompt allows changing an `observe()` when the error is about it.
 - M4: a pinned test that fails in `_verify_kept` is dropped and its rule item reopens; `_verify_kept` runs whenever the kept suite holds pinned tests.
 - M4: `report.md` candidates are written as runnable files in `runs/<id>/candidate_tests/` with the support files; the report lists the env vars once. `snapshot` takes `--eval <name>` with an optional repo path.
+- M4 review: the ledger opens only after `PRAGMA quick_check` passes; a damaged file is moved to `ledger.corrupt-<time>.db` and `LedgerCorrupt` stops the command. All ledger sessions in a process run one at a time (`db._SESSION_LOCK`). `finish_run` and process exit run `PRAGMA wal_checkpoint(TRUNCATE)`, and exit disposes the engines, so no process leaves a write-ahead log behind. `busy_timeout` stays 5000 (rule 9).
+- M4 review: `_draft` also retries when the Writer's module has no readable test, with a changed message so a cached reply is not replayed.
 - M4: `score.py` follows the milestone definitions, so a protect test that locks a bug in also counts as "broken" (it fails on `fixed`). It scores only suites saved by the given run.
 
 ## Known gaps
@@ -89,8 +91,7 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - M4: N2 and N5 missed in the final run at debugging step 4 (twin inputs). N2: the twin used the standard tier, so "before any discount" never mattered. N5: the twin stored a mixed-case email and logged in lower-case; the candidate is right by the docs, but the answer key's fix lowercases only the input, so the test also fails on `fixed` and is scored "broken".
 - M4: real bug outside the answer key: `register` compares emails case-sensitively (run 3 candidate: 409 expected, 201 observed). Scored "broken" because no answer-key fix changes it.
 - M4: the oracle waives many `price_order` rules (8-9 of 21) because a single rule card does not define the other amounts the observed value depends on. Giving the oracle the module's other cards would break the one-card-per-test design; left for M5.
-- M4: `_draft` retries only on LLM errors, not on a module that does not parse (run 4 `change_quantity`: 2 raise items left open).
-- M4: in run 4 the ledger lost every row written after 16:36:42 (its first minute): run 4 has status `running` and cost 0 there, and the scorer's sandbox rows are gone too. No `-wal` file was left; cause not found (the test suite uses its own temp ledger). Run 4's numbers below come from its CLI output.
+- M4 (review): run 4 left the ledger corrupted, not just short: `mutants` and `suite_tests` unreadable, index mismatches in `obligations` and `llm_cache`, every write failing. Rows after 16:36:42 (when the target workers first wrote in parallel) were lost; the file was last written when `score.py` exited at 17:00:48 while the test suite and ad-hoc reads started. Not reproduced in stress tests (8 threads; 3 processes), so the exact trigger is unknown. Recovered: the old file is `.testpulse/ledger.corrupt-20261208.db`; every readable row was copied into a fresh ledger (191 of 196 mutant rows). Guarded by the integrity check, the single session lock and checkpoints (see Decisions); the confirmation run and its scoring left the ledger intact and complete. Avoid running a scorer, the test suite and a live run on the same workspace at once.
 - M4: `evals/score.py` runs 9 variants with the local backend; about 10 minutes on ShopLite.
 
 ## Live run numbers
@@ -123,9 +124,12 @@ Where the time went (final run): sandbox 703 s in 84 runs (mutant 263 s / 34, st
 | `20261208-151719-87478f` | first M4 code | N1 N2 N6 (3) | 0 | 6 (2 false) | 355 | $0.0930 | 769 |
 | `20261208-155602-650fc4` | twin reads state after the call, reload guard, accepted/rejected, oracle prompt | N1 N2 N3 (3) | 0 | 4 | 298 | $0.0738 | 653 |
 | `20261208-161311-4666fb` | no asserts in twins, guard only if the target does not commit, quote over statement | N1 N4 N6 (3) | 0 | 5 (1 real bug outside the key) | 301 | $0.0706 | 605 |
-| `20261208-163547-27f4a9` (final) | contrasting inputs, `drop_reloads`, route segment check | **N1 N3 N4 N6 (4)** | **0** | 6 | 344 | $0.0789 | 832 |
+| `20261208-163547-27f4a9` | contrasting inputs, `drop_reloads`, route segment check | N1 N3 N4 N6 (4) | 0 | 6 | 344 | $0.0789 | 832 |
+| `20261208-175121-faefd8` (confirmation, after review) | ledger guards, draft parse retry | **N1 N2 N3 N4 N6 (5)** | **0** | 6 | 297 + 7 cached | $0.0659 | 579 |
 
-Final run per bug (debugging step that failed for a miss):
+Confirmation run: 51 tests (32 pinned, 19 protect), broken 2 (both protect tests that lock a bug in), encode a bug: pinned 0, protect 2. Ledger after the run and the scorer: integrity ok, run `done`, all 304 LLM-call rows present, no `-wal` left. N5 still missed (answer-key fix, unchanged by decision).
+
+Run 4 per bug (debugging step that failed for a miss):
 
 | Bug | Caught | By pinned | Pinned test | Step failed |
 |---|---|---|---|---|

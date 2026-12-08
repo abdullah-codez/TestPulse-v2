@@ -201,3 +201,19 @@ def test_kills_count_only_for_saved_tests() -> None:
     assert job.mutants[0].status == "killed" and job.mutants[0].killed_by == ["test_a"]
     assert job.mutants[1].status == "survived" and job.mutants[1].killed_by == []
     assert mutation_score(job.mutants) == 0.5
+
+
+def test_draft_without_a_readable_test_is_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from testpulse.generate import protect
+
+    texts: list[str] = []
+
+    def unparsable_first(job, mode, text):
+        texts.append(text)
+        return [] if len(texts) == 1 else ["drafted"]
+
+    monkeypatch.setattr(protect, "write_tests", unparsable_first)
+    assert protect._draft(SimpleNamespace(notes=[]), "items") == ["drafted"]
+    assert texts[0] == "items" and texts[1] != texts[0]  # a cached bad reply is not replayed

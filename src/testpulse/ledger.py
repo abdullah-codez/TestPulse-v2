@@ -17,6 +17,7 @@ from testpulse.db import (
     SandboxRun,
     SuiteTest,
     TargetRow,
+    checkpoint,
     session_scope,
 )
 
@@ -41,6 +42,7 @@ def finish_run(run_id: str, status: str, cost_usd: float, report_path: str | Non
         run = s.get_one(Run, run_id)
         run.status, run.cost_usd, run.report_path, run.error = status, cost_usd, report_path, error
         run.finished_at = datetime.now(UTC)
+    checkpoint()  # the run's rows are now in the ledger file itself
 
 
 def log_llm_call(**fields: Any) -> None:

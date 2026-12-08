@@ -364,12 +364,21 @@ def _items(obligations: list[Obligation]) -> str:
 
 def _draft(job: TargetJob, text: str) -> list[GeneratedTest]:
     """The first Writer call, tried twice: without a draft the target has nothing to build on.
-    If both tries fail, the coverage loop still asks for tests of the lines that never ran."""
+    A failed call and a module with no usable test (it did not parse) both earn the second try;
+    the retry's text differs, so a cached reply is not replayed. If both fail, the coverage
+    loop still asks for tests of the lines that never ran."""
+    task = text
     for attempt in (1, 2):
         try:
-            return write_tests(job, "draft", text)
+            tests = write_tests(job, "draft", task)
         except LLMError as exc:
             job.notes.append(f"draft call {attempt} failed: {str(exc)[:200]}")
+            continue
+        if tests:
+            return tests
+        job.notes.append(f"draft call {attempt} gave no test")
+        task = (text + "\n\nYour previous answer had no test function that could be read. "
+                "Write the complete test module again as one python code block.")
     return []
 
 

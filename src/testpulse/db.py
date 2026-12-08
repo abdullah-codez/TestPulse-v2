@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import atexit
+import sqlite3
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -150,6 +152,36 @@ class ChangeVerdictRow(Base):
 
 _ENGINES: dict[Path, Engine] = {}
 _ENGINES_LOCK = threading.Lock()  # parallel LLM calls log to the ledger from several threads
+# One ledger session at a time per process: target workers, LLM calls and sandbox runs all write
+# from different threads, and a damaged ledger (M4 review) began exactly when they first did.
+_SESSION_LOCK = threading.RLock()
+BUSY_TIMEOUT_MS = 5000  # CLAUDE.md rule 9
+
+
+class LedgerCorrupt(RuntimeError):
+    """The ledger file failed SQLite's integrity check; it was moved aside."""
+
+
+def _check_integrity(path: Path) -> None:
+    """Refuse a damaged ledger loudly instead of writing into it."""
+    if not path.exists():
+        return
+    try:
+        with closing(sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000)) as conn:
+            result = conn.execute("PRAGMA quick_check").fetchone()[0]
+    except sqlite3.DatabaseError as exc:
+        result = str(exc)
+    if result == "ok":
+        return
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    aside = path.with_name(f"{path.stem}.corrupt-{stamp}{path.suffix}")
+    for suffix in ("", "-wal", "-shm"):
+        source = Path(f"{path}{suffix}")
+        if source.exists():
+            source.rename(f"{aside}{suffix}")
+    raise LedgerCorrupt(
+        f"the ledger {path} failed its integrity check ({result[:200]}); it was moved to "
+        f"{aside}. Run again to start a fresh ledger; readable rows can be copied from the old one.")
 
 
 def get_engine(settings: Settings | None = None) -> Engine:
@@ -158,13 +190,14 @@ def get_engine(settings: Settings | None = None) -> Engine:
     with _ENGINES_LOCK:
         if path not in _ENGINES:
             path.parent.mkdir(parents=True, exist_ok=True)
+            _check_integrity(path)
             engine = create_engine(f"sqlite:///{path.as_posix()}")
 
             @event.listens_for(engine, "connect")
             def _pragmas(dbapi_conn: Any, _record: Any) -> None:
                 cursor = dbapi_conn.cursor()
                 cursor.execute("PRAGMA journal_mode=WAL")
-                cursor.execute("PRAGMA busy_timeout=5000")
+                cursor.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
                 cursor.close()
 
             Base.metadata.create_all(engine)
@@ -172,14 +205,38 @@ def get_engine(settings: Settings | None = None) -> Engine:
     return _ENGINES[path]
 
 
+def checkpoint(settings: Settings | None = None) -> None:
+    """Fold the write-ahead log into the ledger file and empty it, so no process leaves
+    pending writes for the next one to recover."""
+    with _SESSION_LOCK, get_engine(settings).connect() as conn:
+        conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+@atexit.register
+def close_engines() -> None:
+    """Checkpoint and close every ledger connection when the process ends."""
+    with _ENGINES_LOCK:
+        engines = list(_ENGINES.values())
+        _ENGINES.clear()
+    for engine in engines:
+        try:
+            with _SESSION_LOCK, engine.connect() as conn:
+                conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:  # noqa: BLE001 - never fail process exit over the ledger
+            pass
+        engine.dispose()
+
+
 @contextmanager
 def session_scope(settings: Settings | None = None) -> Iterator[Session]:
-    session = Session(get_engine(settings), expire_on_commit=False)
-    try:
-        yield session
-        session.commit()
-    except BaseException:
-        session.rollback()
-        raise
-    finally:
-        session.close()
+    engine = get_engine(settings)
+    with _SESSION_LOCK:
+        session = Session(engine, expire_on_commit=False)
+        try:
+            yield session
+            session.commit()
+        except BaseException:
+            session.rollback()
+            raise
+        finally:
+            session.close()
