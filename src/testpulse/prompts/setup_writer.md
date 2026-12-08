@@ -17,5 +17,11 @@ Required contents, with these exact names:
    creates a user if needed and returns the headers the app expects (follow the app's own
    token code; do not invent a scheme).
 
+Follow the harness facts:
+- If `app_object` is given, import that object. If only `app_factory` is given, build the app
+  once at import by calling the factory (use the test engine, not the app's own database).
+- Use the metadata of the base(s) named in `orm_base`; for SQLModel that is `SQLModel.metadata`.
+- Provide exactly the factories in `required_factories`.
+
 Rules: import the app's modules by their real module paths; do not mock application code;
 do not read real environment secrets; no network; keep it under 250 lines.

@@ -52,3 +52,32 @@ def test_code_facts_constants_classes_and_harness() -> None:
     assert harness["orm_base"] == "app.database:Base"
     assert "app.models:Product" in harness["orm_models"]
     assert "DATABASE_URL" in harness["env_vars_read"]
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _facts(name: str) -> dict[str, str]:
+    root = FIXTURES / name
+    G, _ = build_graph(root)
+    return derive_test_harness(G, root)
+
+
+def test_legacy_declarative_base_and_app_factory() -> None:
+    facts = _facts("legacy_app")
+    assert facts["orm_models"] == "app.models:Author, app.models:Note"  # no mixin, no abstract
+    assert facts["orm_base"] == "app.db:Base" and facts["orm_style"] == "sqlalchemy"
+    assert facts["app_factory"] == "app.factory:create_app" and "app_object" not in facts
+    assert facts["db_dependency"] == "app.db:get_session"
+
+
+def test_sqlmodel_tables_only() -> None:
+    facts = _facts("sqlmodel_app")
+    assert facts["orm_models"] == "app.models:Hero, app.models:Team"  # not TeamBase/HeroRead
+    assert facts["orm_style"] == "sqlmodel" and facts["orm_base"] == "sqlmodel:SQLModel"
+    assert facts["app_object"] == "app.main:app"
+
+
+def test_mini_app_declarative_base_class() -> None:
+    facts = _facts("mini_app")
+    assert facts["orm_models"] == "app.models:Item" and facts["orm_base"] == "app.database:Base"

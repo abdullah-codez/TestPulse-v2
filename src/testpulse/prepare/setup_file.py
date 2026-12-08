@@ -81,6 +81,7 @@ class SetupResult:
     error: str | None = None
     cached: bool = False
     extra_env: dict[str, str] = field(default_factory=dict)
+    models: list[str] = field(default_factory=list)
 
 
 def support_files(tp_setup_source: str) -> dict[str, str]:
@@ -131,14 +132,8 @@ def _gather_inputs(kb: KnowledgeBase, snapshot_dir: Path) -> _Inputs:
     G = kb.graph
     facts = derive_test_harness(G, snapshot_dir)
     models, model_files = [], []
-    for node in orm_model_ids(G):
+    for node in orm_model_ids(G, snapshot_dir):
         attrs = G.nodes[node]
-        if attrs.get("is_test"):
-            continue
-        source = _read(snapshot_dir, str(attrs["source_file"])).splitlines()
-        body = "\n".join(source[int(attrs["line_start"]) : int(attrs["line_end"]) + 1])
-        if "__abstract__" in body:
-            continue
         models.append(str(attrs["label"]))
         if attrs["source_file"] not in model_files:
             model_files.append(str(attrs["source_file"]))
@@ -199,7 +194,7 @@ def build_setup_file(kb: KnowledgeBase, snapshot_dir: Path,
     saved, hash_file = setup_dir / "tp_setup.py", setup_dir / "inputs_hash.txt"
     if saved.exists() and hash_file.exists() and hash_file.read_text() == inputs_hash:
         return SetupResult(True, setup_dir, saved.read_text(encoding="utf-8"), 0, cached=True,
-                           extra_env=env)
+                           extra_env=env, models=inputs.models)
 
     smoke = smoke_test_source(inputs.models)
     runner = runner_factory()
@@ -219,9 +214,11 @@ def build_setup_file(kb: KnowledgeBase, snapshot_dir: Path,
                 saved.write_text(source, encoding="utf-8")
                 (setup_dir / "test_tp_smoke.py").write_text(smoke, encoding="utf-8")
                 hash_file.write_text(inputs_hash)
-                return SetupResult(True, setup_dir, source, attempt, extra_env=env)
+                return SetupResult(True, setup_dir, source, attempt, extra_env=env,
+                                   models=inputs.models)
             messages = "\n".join(f"{o.name} [{o.failure_kind}]: {o.message}" for o in failed)
             error = f"{messages}\n{result.log_tail}"
     finally:
         runner.stop()
-    return SetupResult(False, setup_dir, source or "", max_repairs + 1, error=error, extra_env=env)
+    return SetupResult(False, setup_dir, source or "", max_repairs + 1, error=error,
+                       extra_env=env, models=inputs.models)

@@ -164,19 +164,138 @@ def _class_nodes_by_label(G: nx.DiGraph) -> dict[str, list[str]]:
     return by_label
 
 
-def orm_model_ids(G: nx.DiGraph) -> list[str]:
-    """Classes inheriting (directly or transitively) from a SQLAlchemy declarative base."""
-    bases = [
-        n for n, a in G.nodes(data=True)
-        if a.get("node_type") == "class" and any("DeclarativeBase" in str(b) for b in a.get("bases") or [])
-    ]
+_BASE_FACTORIES = ("declarative_base", "generate_base")
+_ROOT_BASE_CLASSES = ("DeclarativeBase", "DeclarativeBaseNoMeta")
+
+
+def _last(node: ast.expr) -> str:
+    """`a.b.C` -> "C"; `Base` -> "Base"; anything else -> ""."""
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return node.id if isinstance(node, ast.Name) else ""
+
+
+def _python_files(G: nx.DiGraph) -> list[tuple[str, str]]:
+    """(repo-relative file, dotted module) for every non-test Python file."""
+    return sorted(
+        (str(a.get("source_file")), str(a.get("module_path") or ""))
+        for _, a in G.nodes(data=True)
+        if a.get("node_type") == "file" and not a.get("is_test") and a.get("language") == "python"
+    )
+
+
+def orm_scan(G: nx.DiGraph, workspace: Path) -> tuple[list[str], list[str], str]:
+    """
+    Finds the ORM models of the three common declarative styles:
+    `class Base(DeclarativeBase)`, `Base = declarative_base()` (or `registry().generate_base()`)
+    and SQLModel classes declared with `table=True`.
+    Returns (model node ids, base names "module:Name", style).
+    """
+    classes: list[tuple[str, str, ast.ClassDef]] = []  # (file, module, class)
+    roots: dict[str, str] = {}  # base name -> "module:Name"
+    for rel, module in _python_files(G):
+        tree = _parse(_read(str(Path(workspace) / rel)))
+        if tree is None:
+            continue
+        for stmt in tree.body:
+            if (isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call)
+                    and _last(stmt.value.func) in _BASE_FACTORIES):
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name):
+                        roots[target.id] = f"{module}:{target.id}"
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                classes.append((rel, module, node))
+                if any(_last(b) in _ROOT_BASE_CLASSES for b in node.bases):
+                    roots[node.name] = f"{module}:{node.name}"
+
+    sqlalchemy_names = set(roots)
+    sqlmodel_names = {"SQLModel"}
+    changed = True
+    while changed:  # follow inheritance chains across files, matched by class name
+        changed = False
+        for _rel, _module, cls in classes:
+            names = {_last(b) for b in cls.bases}
+            for family in (sqlalchemy_names, sqlmodel_names):
+                if cls.name not in family and names & family:
+                    family.add(cls.name)
+                    changed = True
+
+    def assigned(cls: ast.ClassDef, name: str) -> ast.expr | None:
+        for stmt in cls.body:
+            if isinstance(stmt, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == name for t in stmt.targets):
+                return stmt.value
+            if (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+                    and stmt.target.id == name):
+                return stmt.value
+        return None
+
+    labels = {(str(a.get("source_file")), str(a.get("label"))): n
+              for n, a in G.nodes(data=True) if a.get("node_type") == "class"}
     models: list[str] = []
-    for base in bases:
-        for node in nx.ancestors(G.subgraph([n for n, a in G.nodes(data=True) if a.get("node_type") == "class"]), base):
-            data = G.get_edge_data(node, base) or {}
-            if node not in models and (data or nx.has_path(G, node, base)):
-                models.append(node)
-    return sorted(models)
+    styles: set[str] = set()
+    for rel, _module, cls in classes:
+        abstract = assigned(cls, "__abstract__")
+        if isinstance(abstract, ast.Constant) and abstract.value is True:
+            continue
+        is_model = False
+        if cls.name in sqlalchemy_names and cls.name not in roots:
+            # a mixin without a table is not a model; Base subclasses with a table are
+            is_model = assigned(cls, "__tablename__") is not None or assigned(cls, "__table__") is not None
+            style = "sqlalchemy"
+        elif cls.name in sqlmodel_names and cls.name != "SQLModel":
+            is_model = any(k.arg == "table" and isinstance(k.value, ast.Constant) and k.value.value is True
+                           for k in cls.keywords)
+            style = "sqlmodel"
+        node_id = labels.get((rel, cls.name))
+        if is_model and node_id and node_id not in models:
+            models.append(node_id)
+            styles.add(style)
+    bases = sorted(roots.values())
+    if "sqlmodel" in styles:
+        bases.append("sqlmodel:SQLModel")
+    return sorted(models), bases, "+".join(sorted(styles))
+
+
+def orm_model_ids(G: nx.DiGraph, workspace: Path) -> list[str]:
+    """Node ids of the ORM model classes (see `orm_scan`)."""
+    return orm_scan(G, workspace)[0]
+
+
+def find_app_object(G: nx.DiGraph, workspace: Path) -> dict[str, str]:
+    """
+    Where the FastAPI app comes from: a module-level `app = FastAPI(...)` (or `app = create_app()`)
+    gives `app_object`; a function that builds and returns a FastAPI app gives `app_factory`.
+    """
+    factories: list[str] = []
+    objects: list[tuple[str, str]] = []  # (module:name, called function name)
+    for rel, module in _python_files(G):
+        tree = _parse(_read(str(Path(workspace) / rel)))
+        if tree is None:
+            continue
+        for stmt in tree.body:
+            value, targets = None, []
+            if isinstance(stmt, ast.Assign):
+                value, targets = stmt.value, stmt.targets
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                value, targets = stmt.value, [stmt.target]
+            if isinstance(value, ast.Call):
+                for t in targets:
+                    if isinstance(t, ast.Name):
+                        objects.append((f"{module}:{t.id}", _last(value.func)))
+            if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef) and any(
+                    isinstance(n, ast.Call) and _last(n.func) == "FastAPI" for n in ast.walk(stmt)):
+                factories.append(f"{module}:{stmt.name}")
+    factory_names = {f.split(":")[1] for f in factories}
+    facts: dict[str, str] = {}
+    app = next((o for o, fn in objects if fn == "FastAPI"), None) or next(
+        (o for o, fn in objects if fn in factory_names), None)
+    if app:
+        facts["app_object"] = app
+    if factories:
+        facts["app_factory"] = factories[0]
+    return facts
 
 
 def collect_type_context(G: nx.DiGraph, workspace: Path, target: str, include_orm_models: bool) -> list[str]:
@@ -203,7 +322,7 @@ def collect_type_context(G: nx.DiGraph, workspace: Path, target: str, include_or
         if chosen and chosen not in wanted:
             wanted.append(chosen)
     if include_orm_models:
-        wanted.extend(m for m in orm_model_ids(G) if m not in wanted)
+        wanted.extend(m for m in orm_model_ids(G, workspace) if m not in wanted)
 
     out: list[str] = []
     for class_id in wanted[:12]:
@@ -215,21 +334,35 @@ def collect_type_context(G: nx.DiGraph, workspace: Path, target: str, include_or
     return out
 
 
+_DEPENDS = re.compile(r"Depends\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
+
+
+def _db_dependency_from_source(G: nx.DiGraph, workspace: Path) -> dict[str, str]:
+    used: dict[str, int] = {}
+    for rel, _module in _python_files(G):
+        for name in _DEPENDS.findall(_read(str(Path(workspace) / rel))):
+            used[name] = used.get(name, 0) + 1
+    for rel, module in _python_files(G):
+        tree = _parse(_read(str(Path(workspace) / rel)))
+        for stmt in tree.body if tree else []:
+            if (isinstance(stmt, ast.FunctionDef) and stmt.name in used
+                    and any(isinstance(n, ast.Yield | ast.YieldFrom) for n in ast.walk(stmt))
+                    and re.search(r"[Ss]ession", ast.unparse(stmt))):
+                return {"db_dependency": f"{module}:{stmt.name}"}
+    return {}
+
+
 def derive_test_harness(G: nx.DiGraph, workspace: Path) -> dict[str, str]:
     """
     Facts a test writer needs to execute the code: app object, DB dependency, ORM base,
     environment variables the application reads. Empty values are omitted.
     """
-    harness: dict[str, str] = {}
+    harness: dict[str, str] = find_app_object(G, workspace)
     env_vars: set[str] = set()
     for _, attrs in G.nodes(data=True):
         if attrs.get("node_type") != "file" or attrs.get("is_test") or attrs.get("language") != "python":
             continue
         source = _read(str(workspace / str(attrs.get("source_file"))))
-        module = str(attrs.get("module_path") or "")
-        app_match = re.search(r"^(\w+)\s*(?::\s*\w+\s*)?=\s*FastAPI\(", source, re.MULTILINE)
-        if app_match and "app_object" not in harness:
-            harness["app_object"] = f"{module}:{app_match.group(1)}"
         for match in _ENV_READ.finditer(source):
             env_vars.add(match.group(1) or match.group(2))
 
@@ -245,12 +378,15 @@ def derive_test_harness(G: nx.DiGraph, workspace: Path) -> dict[str, str]:
             a = G.nodes[provider]
             harness["db_dependency"] = f"{a.get('module_path')}:{a.get('label')}"
             break
+    if "db_dependency" not in harness:
+        # Routes nested in an app factory leave no depends_on edge; read Depends(...) in source.
+        harness.update(_db_dependency_from_source(G, workspace))
 
-    for _, a in G.nodes(data=True):
-        if a.get("node_type") == "class" and any("DeclarativeBase" in str(b) for b in a.get("bases") or []):
-            harness["orm_base"] = f"{a.get('module_path')}:{a.get('label')}"
-            break
-    models = orm_model_ids(G)
+    models, bases, style = orm_scan(G, workspace)
+    if bases:
+        harness["orm_base"] = ", ".join(bases)
+    if style:
+        harness["orm_style"] = style
     if models:
         harness["orm_models"] = ", ".join(f"{G.nodes[m].get('module_path')}:{G.nodes[m].get('label')}" for m in models)
     if env_vars:

@@ -296,6 +296,7 @@ class LLMRouter:
         try:
             import litellm
 
+            litellm.suppress_debug_info = True  # no "Provider List" banner for unpriced models
             return float(litellm.completion_cost(completion_response=response, model=model))
         except Exception:  # noqa: BLE001 — model unknown to litellm
             caps = capabilities_for(model)

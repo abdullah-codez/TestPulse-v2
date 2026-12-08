@@ -34,7 +34,8 @@ CAPABILITIES: dict[str, ModelCapabilities] = {
 
 ROLE_REASONING = {"setup_writer": True, "rule_reader": True, "writer": False, "oracle": True,
                   "equiv_judge": False, "triage_judge": True, "change_reader": True}
-ROLE_MAX_OUTPUT = {"writer": 8000, "setup_writer": 12000, "rule_reader": 16000, "oracle": 8000,
+# setup_writer reasons first: ShopLite's 7-model file already used ~9.8k of 12k (M1 review).
+ROLE_MAX_OUTPUT = {"writer": 8000, "setup_writer": 32000, "rule_reader": 16000, "oracle": 8000,
                    "equiv_judge": 2000, "triage_judge": 6000, "change_reader": 8000}
 
 

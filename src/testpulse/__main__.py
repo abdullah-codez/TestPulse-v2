@@ -55,6 +55,7 @@ def prepare(repo: Path, backend: str | None) -> int:
             router, settings)
         print(f"setup file: ok={result.ok} cached={result.cached} attempts={result.attempts} "
               f"({result.setup_dir / 'tp_setup.py'})")
+        print(f"ORM models: {len(result.models)} ({', '.join(result.models) or 'none found'})")
         if result.error:
             print(f"error:\n{result.error}")
         status, error = ("done", None) if result.ok else ("failed", result.error)
