@@ -1,7 +1,9 @@
-"""The snapshot workflow: prepare → rulebook → plan (M3 adds the target workers)."""
+"""The snapshot workflow: prepare → rulebook → plan → one worker per target → collect."""
 
 from __future__ import annotations
 
+import time
+import traceback
 from functools import partial
 from pathlib import Path
 
@@ -9,23 +11,30 @@ import structlog
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Send
 
 from testpulse import ledger
 from testpulse.config import Settings, get_settings
+from testpulse.generate.job import STRUCTURAL, TargetJob, target_lines, target_slug
+from testpulse.generate.mutants import mutation_score
+from testpulse.generate.protect import contribution_filter, protect_target
+from testpulse.generate.suite_store import save_suite
+from testpulse.kb.code_facts import derive_test_harness
 from testpulse.kb.knowledge_base import KnowledgeBase, compute_workspace_id
-from testpulse.llm.router import Budget, LLMRouter
+from testpulse.llm.router import Budget, BudgetExceeded, LLMRouter
+from testpulse.models import Obligation, Target, TargetResult
 from testpulse.plan.obligations import build_obligations
 from testpulse.plan.ranker import rank_targets
-from testpulse.prepare.rulebook import build_rulebook, load_rulebook
-from testpulse.prepare.setup_file import build_setup_file
+from testpulse.prepare.rulebook import build_rulebook, cards_for, load_rulebook
+from testpulse.prepare.setup_file import build_setup_file, dummy_env, support_files
 from testpulse.prepare.snapshot import assert_outside_repo, create_snapshot, sync_knowledge_base
-from testpulse.sandbox.runner import make_runner
-from testpulse.workflow.state import SnapshotState
+from testpulse.sandbox.runner import close_pool, get_pool, make_runner
+from testpulse.workflow.state import SnapshotState, TargetTask
 
 logger = structlog.get_logger(__name__)
 
 
-def _knowledge_base(state: SnapshotState, settings: Settings) -> KnowledgeBase:
+def _knowledge_base(state: SnapshotState | TargetTask, settings: Settings) -> KnowledgeBase:
     """The knowledge base `prepare` built, loaded from disk."""
     return KnowledgeBase(state["repo_path"], kb_root=settings.kb_dir,
                          qdrant_path=settings.qdrant_path)
@@ -74,6 +83,163 @@ def _plan(state: SnapshotState, settings: Settings) -> dict:
     return {"targets": [t.model_dump(mode="json") for t in targets], "obligations": obligations}
 
 
+def _line_coverage(job: TargetJob) -> float:
+    lines = target_lines(job)
+    if not lines or job.coverage is None:
+        return 0.0
+    return round(len(lines & set(job.coverage.executed_lines)) / len(lines), 3)
+
+
+def target_worker(task: TargetTask, settings: Settings) -> dict:
+    """Protect tests for one target. A failing target never stops the run."""
+    started = time.monotonic()
+    run_id = task["run_id"]
+    target = Target.model_validate(task["target"])
+    obligations = {o["id"]: Obligation.model_validate(o) for o in task["obligations"]}
+    budget = Budget(task["budget_usd"])
+    status, error = "done", None
+    job: TargetJob | None = None
+    runner = pool = None
+    try:
+        snapshot = Path(task["snapshot_dir"])
+        kb = _knowledge_base(task, settings)
+        tp_setup = (Path(task["setup_dir"]) / "tp_setup.py").read_text(encoding="utf-8")
+        pool = get_pool(run_id, settings, snapshot, support_files(tp_setup),
+                        dummy_env(derive_test_harness(kb.graph, snapshot)))
+        runner = pool.acquire()
+        job = TargetJob(
+            target=target,
+            obligations=obligations,
+            cards=cards_for(target.node_id, load_rulebook(task["workspace_id"], settings)),
+            profile=settings.profile(task["profile"]),
+            settings=settings,
+            router=LLMRouter(settings, run_id=run_id, target=target.node_id, budget=budget),
+            runner=runner,
+            kb=kb,
+            snapshot_dir=snapshot,
+            work_dir=settings.workspace_dir / "runs" / run_id / "work" / target_slug(target.node_id),
+            file_source=(snapshot / target.file).read_text(encoding="utf-8-sig", errors="replace"),
+            tp_setup=tp_setup,
+            deadline_ts=task["deadline_ts"],
+        )
+        try:
+            protect_target(job)
+        except BudgetExceeded as exc:
+            status = "budget_exhausted"
+            job.notes.append(f"stopped: {exc}")
+            contribution_filter(job)
+        save_suite(job, task["workspace_id"], run_id)
+    except Exception as exc:  # noqa: BLE001 — reported as this target's result
+        logger.warning("target.failed", target=target.node_id, error=str(exc)[:500])
+        tail = "".join(traceback.format_exception(exc)[-4:])
+        status, error = "error", f"{type(exc).__name__}: {str(exc)[:500]}\n{tail[-1500:]}"
+    finally:
+        if runner is not None:
+            pool.release(runner)
+
+    result = TargetResult(
+        node_id=target.node_id,
+        status=status,
+        obligations=list(obligations.values()),
+        kept_tests=list(job.kept) if job else [],
+        line_coverage=_line_coverage(job) if job else 0.0,
+        mutation_score=mutation_score(job.mutants) if job else None,
+        cost_usd=round(budget.spent_usd, 6),
+        seconds=round(time.monotonic() - started, 1),
+        error=error,
+    )
+    if job:
+        job.work_dir.mkdir(parents=True, exist_ok=True)
+        (job.work_dir / "notes.txt").write_text("\n".join(job.notes) + "\n", encoding="utf-8")
+    ledger.update_target(run_id, target.node_id, status=status, kept_tests=len(result.kept_tests),
+                         line_coverage=result.line_coverage, mutation_score=result.mutation_score,
+                         cost_usd=result.cost_usd, seconds=result.seconds)
+    ledger.update_obligations(run_id, result.obligations)
+    return {"target_results": [result.model_dump(mode="json")]}
+
+
+def summarise(result: TargetResult, scope: str) -> dict:
+    """One target's line of the report. Rule items are counted apart: M4 checks them."""
+    structural = [o for o in result.obligations if o.kind in STRUCTURAL]
+    return {
+        "node_id": result.node_id,
+        "scope": scope,
+        "status": result.status,
+        "obligations_closed": sum(o.status == "closed" for o in structural),
+        "obligations_open": sum(o.status == "open" for o in structural),
+        "rules_open": sum(o.kind == "rule" and o.status == "open" for o in result.obligations),
+        "tests_kept": len(result.kept_tests),
+        "line_coverage": result.line_coverage,
+        "mutation_score": result.mutation_score,
+        "cost_usd": result.cost_usd,
+        "seconds": result.seconds,
+        "error": result.error,
+    }
+
+
+def summaries(state: SnapshotState) -> list[dict]:
+    scopes = {t["node_id"]: t["scope"] for t in state.get("targets", [])}
+    by_id = {r["node_id"]: TargetResult.model_validate(r) for r in state.get("target_results", [])}
+    return [summarise(by_id[n], scope) for n, scope in scopes.items() if n in by_id]
+
+
+def results_table(rows: list[dict]) -> str:
+    lines = ["| target | scope | obligations closed/open | tests kept | line cov | mutation "
+             "| cost | s | status |", "|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        score = "-" if r["mutation_score"] is None else f"{r['mutation_score']:.0%}"
+        lines.append(
+            f"| {r['node_id']} | {r['scope']} | {r['obligations_closed']}/{r['obligations_open']}"
+            f" | {r['tests_kept']} | {r['line_coverage']:.0%} | {score} | ${r['cost_usd']:.4f}"
+            f" | {r['seconds']:.0f} | {r['status']} |")
+    return "\n".join(lines)
+
+
+def _report(state: SnapshotState, cost: float) -> str:
+    out = [f"# TestPulse run {state['run_id']}", "", f"Repository: {state['repo_path']}",
+           f"Profile: {state['profile']}. LLM cost: ${cost:.4f}.", "",
+           results_table(summaries(state))]
+    for raw in state.get("target_results", []):
+        result = TargetResult.model_validate(raw)
+        pending = [o for o in result.obligations
+                   if o.kind in STRUCTURAL and o.status != "closed"]
+        if pending or result.error:
+            out += ["", f"## {result.node_id}"]
+        out += [f"- {o.id} {o.status}: {o.detail} - {o.reason}" for o in pending]
+        if result.error:
+            out += ["", "```", result.error, "```"]
+    return "\n".join(out) + "\n"
+
+
+def _fan_out(state: SnapshotState, settings: Settings) -> list[Send] | str:
+    targets = state.get("targets") or []
+    if not targets:
+        return "collect"
+    run_id = state["run_id"]
+    share = max(0.0, settings.run_budget_usd - ledger.run_cost(run_id)) / len(targets)
+    deadline = state["started_ts"] + settings.run_time_limit_seconds
+    return [Send("target_worker", TargetTask(
+        run_id=run_id, repo_path=state["repo_path"], workspace_id=state["workspace_id"],
+        snapshot_dir=state["snapshot_dir"], profile=state["profile"],
+        setup_dir=state["setup_dir"], target=target,
+        obligations=state["obligations"][target["node_id"]], budget_usd=share,
+        deadline_ts=deadline)) for target in targets]
+
+
+def _collect(state: SnapshotState, settings: Settings) -> dict:
+    run_id = state["run_id"]
+    close_pool(run_id)
+    cost = ledger.run_cost(run_id)
+    path = settings.workspace_dir / "runs" / run_id / "report.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_report(state, cost), encoding="utf-8")
+    results = state.get("target_results") or []
+    failed = bool(results) and all(r["status"] == "error" for r in results)
+    ledger.finish_run(run_id, "failed" if failed else "done", cost, report_path=str(path),
+                      error="every target failed" if failed else None)
+    return {"report_path": str(path)}
+
+
 def build_snapshot_graph(checkpointer=None, *, stop_after_plan: bool = False,
                          settings: Settings | None = None) -> CompiledStateGraph:
     settings = settings or get_settings()
@@ -84,27 +250,37 @@ def build_snapshot_graph(checkpointer=None, *, stop_after_plan: bool = False,
     graph.add_conditional_edges("prepare", lambda s: END if s.get("errors") else "rulebook",
                                 ["rulebook", END])
     graph.add_edge("rulebook", "plan")
-    graph.add_edge("plan", END)  # M3: fan out to the target workers unless stop_after_plan
+    if stop_after_plan:
+        graph.add_edge("plan", END)
+    else:
+        graph.add_node("target_worker", partial(target_worker, settings=settings))
+        graph.add_node("collect", partial(_collect, settings=settings))
+        graph.add_conditional_edges("plan", partial(_fan_out, settings=settings),
+                                    ["target_worker", "collect"])
+        graph.add_edge("target_worker", "collect")
+        graph.add_edge("collect", END)
     return graph.compile(checkpointer=checkpointer)
 
 
-def run_plan(repo_path: str, settings: Settings,
-             targets: list[str] | None = None) -> SnapshotState:
-    """Run the workflow up to the plan, checkpointed under the run id."""
+def run_snapshot(repo_path: str, settings: Settings, targets: list[str] | None = None,
+                 profile: str | None = None, *, stop_after_plan: bool = False) -> SnapshotState:
+    """Run the workflow, checkpointed under the run id."""
     repo = Path(repo_path).resolve()
     if not repo.is_dir():
         raise FileNotFoundError(f"repository not found: {repo}")
     assert_outside_repo(repo, settings.workspace_dir)
+    chosen = settings.profile(profile).name
     run_id = ledger.new_run_id()
     settings.workspace_dir.mkdir(parents=True, exist_ok=True)
-    initial: SnapshotState = {"run_id": run_id, "repo_path": str(repo),
-                              "profile": settings.default_profile,
-                              "requested_targets": targets, "errors": []}
-    config = {"configurable": {"thread_id": run_id}, "max_concurrency": settings.workers}
-    status, error = "failed", "interrupted"
+    initial: SnapshotState = {"run_id": run_id, "repo_path": str(repo), "profile": chosen,
+                              "requested_targets": targets, "errors": [],
+                              "target_results": [], "started_ts": time.time()}
+    config = {"configurable": {"thread_id": run_id},
+              "max_concurrency": settings.effective_workers()}
+    status, error, state = "failed", "interrupted", {}
     try:
         with SqliteSaver.from_conn_string(str(settings.workspace_dir / "checkpoints.db")) as saver:
-            graph = build_snapshot_graph(saver, stop_after_plan=True, settings=settings)
+            graph = build_snapshot_graph(saver, stop_after_plan=stop_after_plan, settings=settings)
             state = graph.invoke(initial, config=config)
         error = "; ".join(state.get("errors") or []) or None
         status = "failed" if error else "done"
@@ -113,4 +289,12 @@ def run_plan(repo_path: str, settings: Settings,
         error = str(exc)
         raise
     finally:
-        ledger.finish_run(run_id, status, ledger.run_cost(run_id), error=error)
+        close_pool(run_id)
+        if not state.get("report_path"):  # otherwise `collect` has finished the run
+            ledger.finish_run(run_id, status, ledger.run_cost(run_id), error=error)
+
+
+def run_plan(repo_path: str, settings: Settings,
+             targets: list[str] | None = None) -> SnapshotState:
+    """The workflow up to the plan."""
+    return run_snapshot(repo_path, settings, targets, stop_after_plan=True)

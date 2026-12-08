@@ -6,9 +6,19 @@ import secrets
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
-from testpulse.db import LLMCache, LLMCall, ObligationRow, Run, SandboxRun, TargetRow, session_scope
+from testpulse.db import (
+    LLMCache,
+    LLMCall,
+    MutantRow,
+    ObligationRow,
+    Run,
+    SandboxRun,
+    SuiteTest,
+    TargetRow,
+    session_scope,
+)
 
 
 def new_run_id() -> str:
@@ -64,6 +74,39 @@ def record_obligations(run_id: str, obligations: list[Any]) -> None:
         for o in obligations:
             s.add(ObligationRow(run_id=run_id, target=o.target, obligation_id=o.id, kind=o.kind,
                                 status=o.status, reason=o.reason))
+
+
+def update_target(run_id: str, node_id: str, **fields: Any) -> None:
+    """Fill in the row the plan created."""
+    with session_scope() as s:
+        s.execute(update(TargetRow).where(TargetRow.run_id == run_id,
+                                          TargetRow.node_id == node_id).values(**fields))
+
+
+def update_obligations(run_id: str, obligations: list[Any]) -> None:
+    with session_scope() as s:
+        for o in obligations:
+            s.execute(update(ObligationRow).where(
+                ObligationRow.run_id == run_id, ObligationRow.target == o.target,
+                ObligationRow.obligation_id == o.id).values(status=o.status, reason=o.reason))
+
+
+def record_mutants(run_id: str | None, target: str, mutants: list[Any]) -> None:
+    with session_scope() as s:
+        for m in mutants:
+            s.add(MutantRow(run_id=run_id or "", target=target, mutant_id=m.id, line=m.line,
+                            operator=m.operator, status=m.status))
+
+
+def replace_suite_tests(workspace_id: str, node_id: str, *, ast_hash: str, rule_hash: str,
+                        kinds: dict[str, str], file_path: str, run_id: str) -> None:
+    with session_scope() as s:
+        s.execute(update(SuiteTest).where(SuiteTest.workspace_id == workspace_id,
+                                          SuiteTest.node_id == node_id).values(active=False))
+        for name, kind in kinds.items():
+            s.add(SuiteTest(workspace_id=workspace_id, node_id=node_id, ast_hash=ast_hash,
+                            rule_hash=rule_hash, test_name=name, kind=kind, file_path=file_path,
+                            created_run=run_id))
 
 
 def llm_call_counts(run_id: str) -> tuple[int, int]:

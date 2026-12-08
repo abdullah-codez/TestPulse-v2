@@ -14,6 +14,7 @@ class SnapshotState(TypedDict, total=False):
     profile: str  # quick | standard | thorough
     requested_targets: list[str] | None  # explicit node ids, or None = rank
     setup_dir: str  # dir holding tp_setup.py
+    started_ts: float  # run start, for the time limit
     rule_count: int
     targets: list[dict]  # Target dumps
     obligations: dict[str, list[dict]]  # node_id -> Obligation dumps

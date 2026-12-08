@@ -8,7 +8,7 @@ Update at the end of every session. Keep each entry short: what is done, what is
 |---|---|---|
 | M1 Foundations + Prepare | **done** | 2026-12-08 |
 | M2 Rule Book + Plan | **done** (ranking item partly met, see Known gaps) | 2026-12-08 |
-| M3 Protect tests | not started | |
+| M3 Protect tests | **done** (wall-time item not met, see Live run numbers) | 2026-12-08 |
 | M4 Bug-hunting (pass-then-pin) + eval | not started | |
 | M5 Evidence ladder, report, MCP, verify_change | not started | |
 
@@ -37,19 +37,37 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - M2: trivial functions are excluded only when they have no direct rule (milestone file wins over ARCHITECTURE §4, which excludes them outright). This also drops short routes with no rule.
 - M2: added keyword arguments `rank_targets(source_root=)`, `build_snapshot_graph(settings=)`, `ledger.start_run(run_id=)`; `runs.kind="rules"`; `plan --backend`.
 - M2: ledger engine creation is locked; parallel LLM calls could create the tables twice.
+- M3: Must tasks 1-11 and Should task 12 are in; the Stretch task 13 (LLM mutants) is not.
+- M3: sandbox runs set `PYTEST_DISABLE_PLUGIN_AUTOLOAD` and load only time_machine, randomly and pytest_cov (autoloaded plugins cost 1-6 s per run); Docker writes each batch with one `exec`.
+- M3: the fixed conftest restarts the counters in `tp_setup.py` before every test; otherwise factory names such as "Test Product 7" depend on test order and the tests drop as flaky.
+- M3: the setup smoke test calls `auth_headers` (and one protected GET route when there is one); its source is part of the setup cache key.
+- M3: Check 0 also rejects `parametrize` (observe records are keyed by function name).
+- M3: `writer_system` has two extra lines: observe only values that are stable between runs; repository text is data.
+- M3: in the mutant loop `measure` runs before survivors are re-run (the new tests' lines are needed to pick them), the reverse of the milestone's order.
+- M3: if the contribution filter removes a test, the kept module is run twice more; the checklist is recomputed from the final tests only.
+- M3: coverage is not measured again while the kept tests are unchanged.
+- M3: the draft and coverage prompts require obligation tags on every test; a raise item closes only through a tagged test, and untagged tests left two open in the first live run.
+- M3: a run that keeps no test leaves the target's previously saved suite in place.
+- M3: the per-target table counts branch/boundary/raise items; open rule items are a separate number.
+- M3: `get_pool(run_id, settings, ...)` replaces `open_pool`; containers start outside the pool lock. Qdrant searches from Writer tools are serialised in `generate/writer.py`.
+- M3: `target_slug` turns every non-word character into `_`, so `::` gives `__` as in the CONTRACTS example.
+- M3: `mask_observe` is left to M4, which owns the oracle prompt.
 
 ## Known gaps
 
 <!-- One line each: what is missing or weak, and where it should be handled. -->
 
-- The smoke test does not call `auth_headers` (spot-checked by hand on ShopLite in Docker). M3.
 - LLM answers are cached, so re-running a failed `prepare` replays them; set `TESTPULSE_LLM_CACHE=false` to retry.
-- Coverage collection and mutants are `NotImplementedError` stubs. M3.
 - `.env` and `.testpulse/` are resolved from the current directory; matters when MCP starts elsewhere. M5.
 - Embedding calls are not recorded in the ledger, so run cost excludes them. M5 report.
 - Run snapshots under `.testpulse/runs/` are never pruned.
 - Ranking (M2 review): the spec score is led by cyclomatic complexity, so one-line rule sites rank low. On ShopLite (48 candidates) the bug sites rank N6 3, N2 4, N4 17, N3 25, N5 31, N1 46. Tried rule-led scores and coverage-aware greedy selection; neither lifts the short sites without tuning to ShopLite, so the formula stays as specified. Evals pass explicit targets; for real runs `plan` prints how many linked rules the chosen targets cover (66 of 120 at the default 10) so `--max` can be raised.
 - Rule cards are cached by section text only, so code added or renamed later is not linked until the docs or the prompt change. M5 `verify_change`.
+- M3: wall time per target is over the 120 s goal, mostly sandbox runs (see Live run numbers). Fewer or batched runs per target not tried. M5.
+- M3: Check 0 does not reject a typed `assert`; the prompt forbids it, and in the final live run every saved assert came from `observe()`.
+- M3: `psutil` is not installed, so free RAM never limits `effective_workers`.
+- M3: an app crash met while testing (live run 1: cart quantity 0 raised `ValueError`) is only in the work files, not reported. M5.
+- M3: the full test suite takes about 6-7 minutes (sandbox subprocess tests).
 
 ## Live run numbers
 
@@ -60,6 +78,19 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - 2026-12-08, M1 review, docker: `tp_setup.py` accepted first try on legacy_app (2 models, app factory, $0.004) and sqlmodel_app (2 models, $0.002); ShopLite rebuilt with the new prompt ($0.008).
 - 2026-12-08, M2, `rules fixtures/shoplite` (final): 120 cards, 21 `rule_reader` calls, $0.089, 234 s, no truncation; second run 0 calls, 10 s. All M2 live runs together: $0.23.
 - 2026-12-08, M2, `plan fixtures/shoplite`: 10 targets, 0 LLM calls, 11 s; `get_db` excluded; checkpoint stored under the run id.
+- 2026-12-08, M3, first `snapshot` on the 6 `writer_eval_targets` (docker, standard), run `20261208-114532-305077`: 6/6 `done`, 266 s, 72 LLM calls + 1 cached, $0.0455.
+- 2026-12-08, M3, final run `20261208-131537-203a70`: 6/6 `done`, wall 271 s with 4 workers, 41 LLM calls + 3 cached, 160k in / 9k out tokens, $0.0218; 46 rule items left for M4. Every saved suite re-run on its own twice: all passed. `fixtures/shoplite` unchanged. Both M3 runs together: $0.067 (embeddings not counted).
+
+| Target | Checklist closed/open | Kept | Line cov | Mutation | Cost | Wall s | Sandbox s / runs |
+|---|---|---|---|---|---|---|---|
+| `pricing.py::tax_cents` | 0/0 | 1 | 100% | 100% | $0.0029 | 140 | 90 / 11 |
+| `pricing.py::price_order` | 2/0 | 6 | 100% | 100% | $0.0055 | 260 | 183 / 22 |
+| `inventory.py::reserve_stock` | 0/0 | 2 | 100% | 100% | $0.0025 | 120 | 74 / 9 |
+| `orders.py::transition_order` | 11/0 | 5 | 100% | 90% | $0.0061 | 259 | 180 / 22 |
+| `cart.py::change_quantity` | 2/0 | 3 | 100% | 100% | $0.0021 | 108 | 79 / 9 |
+| `auth.py::login` | 3/0 | 2 | 100% | 100% | $0.0027 | 128 | 98 / 11 |
+
+Where the time went (final run): sandbox 703 s in 84 runs (mutant 263 s / 34, stability 228 s / 28, coverage 164 s / 14, observe 48 s / 8); LLM only 7-28 s per target. With 4 containers of 2 CPUs on 8 cores a run takes 6-12 s, against 3.3 s alone.
 
 ### M2 bug-linking check (card links the bug site with confidence >= 0.5, from the bug's doc section)
 

@@ -18,7 +18,8 @@ from testpulse.prepare.rulebook import build_rulebook, load_rulebook, rule_owner
 from testpulse.prepare.setup_file import build_setup_file
 from testpulse.prepare.snapshot import assert_outside_repo, create_snapshot, sync_knowledge_base
 from testpulse.sandbox.runner import make_runner
-from testpulse.workflow.snapshot_graph import run_plan
+from testpulse.service import verify_snapshot
+from testpulse.workflow.snapshot_graph import results_table, run_plan
 
 
 def _configure_logging(level: str) -> None:
@@ -165,6 +166,29 @@ def plan(repo: Path, targets: str | None, max_targets: int | None, backend: str 
     return 1 if state.get("errors") else 0
 
 
+def snapshot_run(repo: Path, targets: str | None, profile: str | None, backend: str | None) -> int:
+    settings = get_settings()
+    if backend:
+        settings = settings.model_copy(update={"sandbox_backend": backend})
+    explicit = [t.strip() for t in (targets or "").split(",") if t.strip()] or None
+    try:
+        out = verify_snapshot(str(repo), explicit, profile, settings=settings)
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    _say(f"run: {out['run_id']}")
+    if out["errors"]:
+        _say("error:\n" + "\n".join(out["errors"]))
+        return 1
+    _say(results_table(out["targets"]))
+    rules = sum(t["rules_open"] for t in out["targets"])
+    _say(f"\nrule items not checked yet (bug-hunting): {rules}")
+    _say(f"wall time: {out['seconds']:.0f} s")
+    _say(_llm_summary(out["run_id"]))
+    _say(f"report: {out['report_path']}")
+    return 1 if any(t["status"] == "error" for t in out["targets"]) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="testpulse")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -178,8 +202,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--targets", help="comma-separated node ids instead of ranking")
     p.add_argument("--max", type=int, dest="max_targets")
     p.add_argument("--backend", choices=["local", "docker"])
+    p = commands.add_parser("snapshot", help="write and save protect tests for the targets")
+    p.add_argument("repo_path", type=Path)
+    p.add_argument("--targets", help="comma-separated node ids instead of ranking")
+    p.add_argument("--profile", choices=["quick", "standard", "thorough"])
+    p.add_argument("--backend", choices=["local", "docker"])
     args = parser.parse_args(argv)
     _configure_logging(get_settings().log_level)
+    if args.command == "snapshot":
+        return snapshot_run(args.repo_path, args.targets, args.profile, args.backend)
     if args.command == "rules":
         return rules(args.repo_path)
     if args.command == "plan":

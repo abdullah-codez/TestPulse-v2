@@ -18,6 +18,7 @@ import os
 import queue
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -25,14 +26,15 @@ import tarfile
 import tempfile
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 import structlog
 
 from testpulse import ledger
 from testpulse.config import Settings, get_settings
-from testpulse.models import RunResult
+from testpulse.models import CoverageData, RunResult
+from testpulse.sandbox.coverage import parse_coverage
 from testpulse.sandbox.results import parse_results, test_function_names
 
 logger = structlog.get_logger(__name__)
@@ -60,6 +62,14 @@ class SandboxRunner(Protocol):
     def apply_mutant(self, rel_path: str, new_source: str) -> None: ...
     def restore(self, rel_path: str) -> None: ...
     def stop(self) -> None: ...
+
+
+def _checked_rel(rel_path: str) -> str:
+    """A path inside the app copy, with forward slashes."""
+    path = PurePosixPath(rel_path.replace("\\", "/"))
+    if path.is_absolute() or ".." in path.parts or ":" in str(path) or path.suffix != ".py":
+        raise ValueError(f"not a Python file of the app: {rel_path!r}")
+    return str(path)
 
 
 def _node_ids(files: dict[str, str], select: list[str]) -> list[str]:
@@ -96,23 +106,27 @@ class _Runner:
                   seed: int | None = None, coverage_file: str | None = None,
                   observe: bool = False, timeout_s: int | None = None,
                   purpose: str = "run", target: str | None = None) -> RunResult:
-        if coverage_file:
-            raise NotImplementedError("coverage collection arrives in M3")
         all_files = {**self.support_files, "pytest.ini": _PYTEST_INI, **files}
         for name in all_files:
             if not _FILE_NAME.match(name):
                 raise ValueError(f"invalid test file name: {name!r}")
         targets = _node_ids(files, select) if select else ["."]
 
-        self._clear()
-        for name, source in all_files.items():
-            self._write(name, source)
+        self._reset(all_files)
 
-        args = [*targets, "-q", "--tb=long", "-p", "no:cacheprovider",
+        args = [*targets, "-q", "--tb=long", "-p", "no:cacheprovider", "-p", "time_machine",
                 f"--junitxml={self.out_dir}/junit.xml"]
-        args += ["-p", "no:randomly"] if seed is None else ["-p", "randomly",
-                                                             f"--randomly-seed={seed}"]
-        env = {"TESTPULSE_OBSERVE_FILE": f"{self.out_dir}/observed.jsonl"} if observe else {}
+        if seed is not None:
+            args += ["-p", "randomly", f"--randomly-seed={seed}"]
+        # Only the plugins named here load: others add seconds to every run (langsmith,
+        # hypothesis) and differ between machines.
+        env = {"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+        if observe:
+            env["TESTPULSE_OBSERVE_FILE"] = f"{self.out_dir}/observed.jsonl"
+        if coverage_file:
+            args += ["-p", "pytest_cov", f"--cov={self.app_dir}", "--cov-branch",
+                     "--cov-context=test", "--cov-report="]
+            env["COVERAGE_FILE"] = f"{self.out_dir}/.coverage"
 
         started = time.monotonic()
         exit_code, output, timed_out = self._pytest(
@@ -126,6 +140,7 @@ class _Runner:
         observed, observed_errors = ({}, {})
         if observe:
             observed, observed_errors = _read_observed(self._read_out("observed.jsonl"))
+        coverage = self._coverage(coverage_file) if coverage_file else None
 
         ledger.log_sandbox_run(
             run_id=self.run_id, target=target, purpose=purpose, n_tests=len(outcomes),
@@ -133,17 +148,22 @@ class _Runner:
             failed=sum(o.outcome == "failed" for o in outcomes),
             errors=sum(o.outcome == "error" for o in outcomes), seconds=duration)
         return RunResult(outcomes=outcomes, observed=observed, observed_errors=observed_errors,
-                         duration_s=duration, exit_code=exit_code, log_tail=log_tail)
+                         coverage=coverage, duration_s=duration, exit_code=exit_code,
+                         log_tail=log_tail)
 
-    def apply_mutant(self, rel_path: str, new_source: str) -> None:
-        raise NotImplementedError("mutants arrive in M3")
-
-    def restore(self, rel_path: str) -> None:
-        raise NotImplementedError("mutants arrive in M3")
+    def _coverage(self, target_file: str) -> CoverageData:
+        self._python(["-m", "coverage", "json", f"--data-file={self.out_dir}/.coverage",
+                      "-o", f"{self.out_dir}/cov.json", "--show-contexts"])
+        text = self._read_out("cov.json")  # missing when no test got far enough to be measured
+        return parse_coverage(json.loads(text) if text else {}, target_file)
 
     # backend operations
-    def _clear(self) -> None: raise NotImplementedError
-    def _write(self, name: str, source: str) -> None: raise NotImplementedError
+    def apply_mutant(self, rel_path: str, new_source: str) -> None: raise NotImplementedError
+    def restore(self, rel_path: str) -> None: raise NotImplementedError
+    def _python(self, args: list[str]) -> None: raise NotImplementedError
+    def _reset(self, files: dict[str, str]) -> None:
+        """Empty the tests and report dirs, then write `files` into the tests dir."""
+        raise NotImplementedError
     def _read_out(self, name: str) -> str | None: raise NotImplementedError
     def _pytest(self, args: list[str], env: dict[str, str], timeout: int) -> tuple[int, str, bool]:
         raise NotImplementedError
@@ -177,13 +197,24 @@ class LocalSandbox(_Runner):
             **(extra_env or {}),
         })
 
-    def _clear(self) -> None:
+    def _reset(self, files: dict[str, str]) -> None:
         for name in ("tests", "out"):
             shutil.rmtree(self.work / name, ignore_errors=True)
             (self.work / name).mkdir(exist_ok=True)
+        for name, source in files.items():
+            (self.work / "tests" / name).write_text(source, encoding="utf-8")
 
-    def _write(self, name: str, source: str) -> None:
-        (self.work / "tests" / name).write_text(source, encoding="utf-8")
+    def apply_mutant(self, rel_path: str, new_source: str) -> None:
+        path = self.work / "app" / _checked_rel(rel_path)
+        path.write_bytes(new_source.encode("utf-8"))
+
+    def restore(self, rel_path: str) -> None:
+        rel = _checked_rel(rel_path)
+        shutil.copyfile(self.work / "pristine" / rel, self.work / "app" / rel)
+
+    def _python(self, args: list[str]) -> None:
+        subprocess.run([sys.executable, *args], cwd=self.work / "tests", env=self.env,
+                       capture_output=True, timeout=self.settings.sandbox_timeout_seconds)
 
     def _read_out(self, name: str) -> str | None:
         path = self.work / "out" / name
@@ -269,13 +300,30 @@ class WarmDockerSandbox(_Runner):
             self.stop()
             raise
 
-    def _clear(self) -> None:
-        self._checked("exec", self.name, "sh", "-c",
-                      "rm -rf /work/tests /work/out && mkdir -p /work/tests /work/out")
+    def _reset(self, files: dict[str, str]) -> None:  # names are validated by run_tests
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as tar:
+            for name, source in files.items():
+                data = source.encode("utf-8")
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(data), 0o644
+                tar.addfile(info, io.BytesIO(data))
+        self._checked("exec", "-i", self.name, "sh", "-c",  # one exec for the whole batch
+                      "rm -rf /work/tests /work/out && mkdir -p /work/tests /work/out "
+                      "&& tar -xf - -C /work/tests", stdin=buffer.getvalue())
 
-    def _write(self, name: str, source: str) -> None:  # name is validated by run_tests
-        self._checked("exec", "-i", self.name, "sh", "-c", f"cat > /work/tests/{name}",
-                      stdin=source.encode("utf-8"))
+    def apply_mutant(self, rel_path: str, new_source: str) -> None:
+        path = shlex.quote(f"/work/app/{_checked_rel(rel_path)}")
+        self._checked("exec", "-i", self.name, "sh", "-c", f"cat > {path}",
+                      stdin=new_source.encode("utf-8"))
+
+    def restore(self, rel_path: str) -> None:
+        rel = _checked_rel(rel_path)
+        self._checked("exec", self.name, "cp", f"/work/pristine/{rel}", f"/work/app/{rel}")
+
+    def _python(self, args: list[str]) -> None:
+        _docker("exec", "-w", "/work/tests", self.name, "python", *args,
+                timeout=self.settings.sandbox_timeout_seconds)
 
     def _read_out(self, name: str) -> str | None:
         proc = _docker("exec", self.name, "cat", f"/work/out/{name}")
@@ -337,40 +385,66 @@ class SandboxPool:
         self.size = settings.effective_workers()
         self._idle: queue.Queue[SandboxRunner] = queue.Queue()
         self._all: list[SandboxRunner] = []
+        self._slots = 0  # runners started or starting
         self._lock = threading.Lock()
 
     def acquire(self) -> SandboxRunner:
+        while True:
+            try:
+                return self._idle.get_nowait()
+            except queue.Empty:
+                pass
+            with self._lock:
+                start = self._slots < self.size
+                self._slots += start
+            if start:  # outside the lock, so several containers start at once
+                return self._start()
+            try:
+                return self._idle.get(timeout=1)
+            except queue.Empty:
+                continue  # a start may have failed and freed its slot
+
+    def _start(self) -> SandboxRunner:
+        try:
+            runner = make_runner(self.backend, settings=self.settings, run_id=self.run_id)
+            runner.start(self.snapshot_dir, self.support_files, self.extra_env)
+        except BaseException:
+            with self._lock:
+                self._slots -= 1
+            raise
         with self._lock:
-            if self._idle.empty() and len(self._all) < self.size:
-                runner = make_runner(self.backend, settings=self.settings, run_id=self.run_id)
-                runner.start(self.snapshot_dir, self.support_files, self.extra_env)
-                self._all.append(runner)
-                return runner
-        return self._idle.get()
+            self._all.append(runner)
+        return runner
 
     def release(self, runner: SandboxRunner) -> None:
         self._idle.put(runner)
 
     def close(self) -> None:
-        for runner in self._all:
+        with self._lock:
+            runners, self._all, self._slots = self._all, [], 0
+            self._idle = queue.Queue()
+        for runner in runners:
             runner.stop()
-        self._all.clear()
-        self._idle = queue.Queue()
 
 
 _POOLS: dict[str, SandboxPool] = {}
+_POOLS_LOCK = threading.Lock()
 
 
-def open_pool(run_id: str, *args, **kwargs) -> SandboxPool:
-    _POOLS[run_id] = SandboxPool(run_id, *args, **kwargs)
-    return _POOLS[run_id]
-
-
-def get_pool(run_id: str) -> SandboxPool:
-    return _POOLS[run_id]
+def get_pool(run_id: str, settings: Settings | None = None, snapshot_dir: Path | None = None,
+             support_files: dict[str, str] | None = None,
+             extra_env: dict[str, str] | None = None) -> SandboxPool:
+    """The run's pool; the first caller that passes the settings creates it (thread-safe)."""
+    with _POOLS_LOCK:
+        if run_id not in _POOLS:
+            if settings is None or snapshot_dir is None or support_files is None:
+                raise KeyError(f"no sandbox pool for run {run_id}")
+            _POOLS[run_id] = SandboxPool(run_id, settings, snapshot_dir, support_files, extra_env)
+        return _POOLS[run_id]
 
 
 def close_pool(run_id: str) -> None:
-    pool = _POOLS.pop(run_id, None)
+    with _POOLS_LOCK:
+        pool = _POOLS.pop(run_id, None)
     if pool:
         pool.close()

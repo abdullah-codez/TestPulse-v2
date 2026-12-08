@@ -13,7 +13,7 @@ from testpulse.prepare.rulebook import cards_for
 _BOUNDARY_OPS = (ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq)
 
 
-def _find_function(tree: ast.Module, target: Target) -> ast.FunctionDef | ast.AsyncFunctionDef:
+def find_function(tree: ast.Module, target: Target) -> ast.FunctionDef | ast.AsyncFunctionDef:
     name = target.node_id.split("::")[-1].split("@")[0]
     for node in ast.walk(tree):
         if (isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
@@ -103,7 +103,7 @@ def _rules(target: Target, cards: list[RuleCard]) -> list[dict]:
 def build_obligations(target: Target, snapshot_dir: Path,
                       cards: list[RuleCard]) -> list[Obligation]:
     source = (Path(snapshot_dir) / target.file).read_text(encoding="utf-8-sig", errors="replace")
-    function = _find_function(ast.parse(source), target)  # whole file: real line numbers
+    function = find_function(ast.parse(source), target)  # whole file: real line numbers
     items = [*_structural(function), *_rules(target, cards)]
     return [Obligation(id=f"O{n}", target=target.node_id, **item)
             for n, item in enumerate(items, start=1)]
