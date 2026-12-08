@@ -100,6 +100,7 @@ def target_worker(task: TargetTask, settings: Settings) -> dict:
     status, error = "done", None
     job: TargetJob | None = None
     runner = pool = None
+    clean = False  # the runner's app copy is known to be unchanged
     try:
         snapshot = Path(task["snapshot_dir"])
         kb = _knowledge_base(task, settings)
@@ -128,6 +129,7 @@ def target_worker(task: TargetTask, settings: Settings) -> dict:
             status = "budget_exhausted"
             job.notes.append(f"stopped: {exc}")
             contribution_filter(job)
+        clean = True
         save_suite(job, task["workspace_id"], run_id)
     except Exception as exc:  # noqa: BLE001 — reported as this target's result
         logger.warning("target.failed", target=target.node_id, error=str(exc)[:500])
@@ -135,7 +137,10 @@ def target_worker(task: TargetTask, settings: Settings) -> dict:
         status, error = "error", f"{type(exc).__name__}: {str(exc)[:500]}\n{tail[-1500:]}"
     finally:
         if runner is not None:
-            pool.release(runner)
+            if clean:
+                pool.release(runner)
+            else:  # an error may have left a mutant in its app copy: never reuse it
+                pool.discard(runner)
 
     result = TargetResult(
         node_id=target.node_id,
@@ -149,6 +154,7 @@ def target_worker(task: TargetTask, settings: Settings) -> dict:
         error=error,
     )
     if job:
+        ledger.record_mutants(run_id, target.node_id, job.mutants)  # final statuses
         job.work_dir.mkdir(parents=True, exist_ok=True)
         (job.work_dir / "notes.txt").write_text("\n".join(job.notes) + "\n", encoding="utf-8")
     ledger.update_target(run_id, target.node_id, status=status, kept_tests=len(result.kept_tests),

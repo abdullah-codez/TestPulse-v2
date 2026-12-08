@@ -52,6 +52,9 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - M3: `get_pool(run_id, settings, ...)` replaces `open_pool`; containers start outside the pool lock. Qdrant searches from Writer tools are serialised in `generate/writer.py`.
 - M3: `target_slug` turns every non-word character into `_`, so `::` gives `__` as in the CONTRACTS example.
 - M3: `mask_observe` is left to M4, which owns the oracle prompt.
+- M3 review: a target worker that ends in an error discards its sandbox (`SandboxPool.discard`) instead of returning it to the pool, so a failed mutant restore can never leak a changed app copy into another target.
+- M3 review: the draft Writer call is tried twice; if both fail, the coverage loop still asks for tests instead of the target ending in `error`.
+- M3 review: mutant kills count only for saved tests (a kill by a test dropped after filtering becomes `survived`); mutants are recorded in the ledger once, with their final status, by the target worker.
 
 ## Known gaps
 
@@ -66,7 +69,8 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - M3: wall time per target is over the 120 s goal, mostly sandbox runs (see Live run numbers). Fewer or batched runs per target not tried. M5.
 - M3: Check 0 does not reject a typed `assert`; the prompt forbids it, and in the final live run every saved assert came from `observe()`.
 - M3: `psutil` is not installed, so free RAM never limits `effective_workers`.
-- M3: an app crash met while testing (live run 1: cart quantity 0 raised `ValueError`) is only in the work files, not reported. M5.
+- M3: an app crash met while testing (live run 1: cart quantity 0 raised `ValueError`; it is the planted bug N4 in `update_quantity`, not a network problem) is only in the work files, not reported. M5.
+- M3 review: Check 0 lets weak typed checks through (`assert (isinstance(x, str) and len(x) > 0) == True` in the login suite); the fix prompt's "keep the same observe() calls" conflicts with the non-primitive feedback; `load_suite` uses global settings while `save_suite` uses the run's.
 - M3: the full test suite takes about 6-7 minutes (sandbox subprocess tests).
 
 ## Live run numbers

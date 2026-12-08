@@ -157,3 +157,46 @@ def test_broken(db_sesion):
     with pytest.raises(BudgetExceeded):
         process_new_tests(job, tests, "draft")
     assert job.kept == ["test_small"]
+
+
+def test_draft_call_is_retried_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dropped connection on the first Writer call does not cost the whole target."""
+    from types import SimpleNamespace
+
+    from testpulse.generate import protect
+    from testpulse.llm.router import LLMError
+
+    calls: list[str] = []
+
+    def flaky(job, mode, text):
+        calls.append(mode)
+        if len(calls) == 1:
+            raise LLMError("connection reset")
+        return ["drafted"]
+
+    monkeypatch.setattr(protect, "write_tests", flaky)
+    job = SimpleNamespace(notes=[])
+    assert protect._draft(job, "items") == ["drafted"]
+    assert calls == ["draft", "draft"] and "draft call 1 failed" in job.notes[0]
+
+    monkeypatch.setattr(protect, "write_tests",
+                        lambda *a: (_ for _ in ()).throw(LLMError("down")))
+    assert protect._draft(SimpleNamespace(notes=[]), "items") == []
+
+
+def test_kills_count_only_for_saved_tests() -> None:
+    from types import SimpleNamespace
+
+    from testpulse.generate.protect import _kills_by_kept
+    from testpulse.models import Mutant
+
+    def mutant(n: str, killers: list[str]) -> Mutant:
+        return Mutant(id=n, line=1, col=0, end_line=1, end_col=1, operator="ROR",
+                      original="a < b", mutated="a <= b", status="killed", killed_by=killers)
+
+    job = SimpleNamespace(kept=["test_a"], notes=[],
+                          mutants=[mutant("M1", ["test_a", "test_b"]), mutant("M2", ["test_b"])])
+    _kills_by_kept(job)
+    assert job.mutants[0].status == "killed" and job.mutants[0].killed_by == ["test_a"]
+    assert job.mutants[1].status == "survived" and job.mutants[1].killed_by == []
+    assert mutation_score(job.mutants) == 0.5

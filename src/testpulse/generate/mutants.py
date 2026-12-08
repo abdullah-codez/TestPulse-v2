@@ -10,7 +10,6 @@ from collections.abc import Iterator
 import structlog
 from pydantic import BaseModel
 
-from testpulse import ledger
 from testpulse.generate.job import TargetJob
 from testpulse.generate.writer import assemble_module, write_tests
 from testpulse.llm.prompts import render
@@ -275,28 +274,25 @@ def mutant_loop(job: TargetJob) -> None:
     job.mutants = generate_mutants(job.file_source, job.target,
                                    set(job.coverage.executed_lines), boundary_lines,
                                    job.profile.mutation_max)
-    try:
-        run_mutants(job, job.mutants)
-        judge_survivors(job, job.mutants)
-        close_boundaries(job)
-        for _ in range(job.profile.mutation_rounds):
-            job.check_deadline()
-            survivors = [m for m in job.mutants if m.status == "survived"]
-            survivors = survivors[:_SURVIVORS_PER_ROUND]
-            if not survivors:
-                break
-            try:
-                tests = write_tests(job, "mutant", _task_text(job, survivors))
-            except LLMError as exc:
-                job.notes.append(f"mutant round stopped: {str(exc)[:200]}")
-                break
-            new = protect.process_new_tests(job, tests, "mutant")
-            if new:
-                protect.measure(job)  # before the re-run: it needs the new tests' lines
-                run_mutants(job, survivors, only_tests=new)
-                protect.close_obligations(job)
-                close_boundaries(job)
-            if all(m.status == "survived" for m in survivors):
-                break
-    finally:
-        ledger.record_mutants(job.router.run_id, job.target.node_id, job.mutants)
+    run_mutants(job, job.mutants)
+    judge_survivors(job, job.mutants)
+    close_boundaries(job)
+    for _ in range(job.profile.mutation_rounds):
+        job.check_deadline()
+        survivors = [m for m in job.mutants if m.status == "survived"]
+        survivors = survivors[:_SURVIVORS_PER_ROUND]
+        if not survivors:
+            break
+        try:
+            tests = write_tests(job, "mutant", _task_text(job, survivors))
+        except LLMError as exc:
+            job.notes.append(f"mutant round stopped: {str(exc)[:200]}")
+            break
+        new = protect.process_new_tests(job, tests, "mutant")
+        if new:
+            protect.measure(job)  # before the re-run: it needs the new tests' lines
+            run_mutants(job, survivors, only_tests=new)
+            protect.close_obligations(job)
+            close_boundaries(job)
+        if all(m.status == "survived" for m in survivors):
+            break

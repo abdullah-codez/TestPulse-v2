@@ -333,8 +333,22 @@ def contribution_filter(job: TargetJob) -> None:
     job.kept = [n for n in job.kept if n in chosen]
     if removed:
         _verify_kept(job)
+    _kills_by_kept(job)
     measure(job)
     _settle(job)
+
+
+def _kills_by_kept(job: TargetJob) -> None:
+    """Credit kills only to saved tests: a mutant whose killers were all dropped survives the
+    saved suite (every covering test ran against it, so no other kept test failed)."""
+    kept = set(job.kept)
+    for m in job.mutants:
+        if m.status != "killed":
+            continue
+        m.killed_by = [t for t in m.killed_by if t in kept]
+        if not m.killed_by:
+            m.status = "survived"
+            job.notes.append(f"mutant {m.id}: its killing tests were dropped; counted as survived")
 
 
 def _items(obligations: list[Obligation]) -> str:
@@ -342,10 +356,21 @@ def _items(obligations: list[Obligation]) -> str:
                      for o in obligations)
 
 
+def _draft(job: TargetJob, text: str) -> list[GeneratedTest]:
+    """The first Writer call, tried twice: without a draft the target has nothing to build on.
+    If both tries fail, the coverage loop still asks for tests of the lines that never ran."""
+    for attempt in (1, 2):
+        try:
+            return write_tests(job, "draft", text)
+        except LLMError as exc:
+            job.notes.append(f"draft call {attempt} failed: {str(exc)[:200]}")
+    return []
+
+
 def protect_target(job: TargetJob) -> None:
     items = [o for o in job.obligations.values() if o.kind in STRUCTURAL]
     text = _items(items) or "(none: cover the normal behaviour and the edge inputs of the target)"
-    process_new_tests(job, write_tests(job, "draft", text), "draft")
+    process_new_tests(job, _draft(job, text), "draft")
     job.check_deadline()
     measure(job)
     close_obligations(job)

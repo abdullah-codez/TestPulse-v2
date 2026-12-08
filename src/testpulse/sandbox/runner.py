@@ -419,6 +419,18 @@ class SandboxPool:
     def release(self, runner: SandboxRunner) -> None:
         self._idle.put(runner)
 
+    def discard(self, runner: SandboxRunner) -> None:
+        """Stop a runner whose app copy may be changed (a failed mutant restore) and free its
+        slot, so the next acquire starts a clean one instead of reusing it."""
+        with self._lock:
+            if runner in self._all:
+                self._all.remove(runner)
+                self._slots -= 1
+        try:
+            runner.stop()
+        except Exception as exc:  # noqa: BLE001 - a broken runner may not stop cleanly
+            logger.warning("sandbox.discard_failed", error=str(exc)[:200])
+
     def close(self) -> None:
         with self._lock:
             runners, self._all, self._slots = self._all, [], 0

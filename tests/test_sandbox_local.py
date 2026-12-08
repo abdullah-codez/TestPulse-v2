@@ -101,3 +101,18 @@ def test_unknown_backend_and_pool_reuse(tmp_path: Path) -> None:
     pool.release(first)
     assert pool.acquire() is first
     pool.close()
+
+
+def test_discarded_runner_is_never_reused(tmp_path: Path) -> None:
+    """A runner that may hold a mutant is stopped and replaced, not handed out again."""
+    from testpulse.config import settings
+
+    pool = SandboxPool("run-y", settings.model_copy(update={"workers": 1}), MINI_APP,
+                       support_files(TP_SETUP), backend="local")
+    first = pool.acquire()
+    first.apply_mutant("app/logic.py", "BROKEN = True\n")
+    pool.discard(first)
+    second = pool.acquire()  # the only slot was freed, so a fresh copy starts
+    assert second is not first
+    assert "BROKEN" not in (second.work / "app" / "app" / "logic.py").read_text(encoding="utf-8")
+    pool.close()
