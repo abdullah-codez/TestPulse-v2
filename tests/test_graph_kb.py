@@ -293,3 +293,15 @@ def test_method_edit_marks_only_the_method_modified(tricky_repo: Path) -> None:
     diff = compute_graph_diff(G_old, G_new, h_old, h_new)
     assert diff.modified_nodes == {PRICE}
     assert QUOTE in diff.blast_radius and HELPER in diff.blast_radius
+
+
+def test_routes_inside_an_app_factory_are_entry_points() -> None:
+    root = Path(__file__).parent / "fixtures" / "legacy_app"
+    G, hashes = build_graph(root)
+    node = "app/factory.py::create_app::read_note"
+    attrs = G.nodes[node]
+    assert attrs["is_entry_point"] and attrs["http_method"] == "GET"
+    assert attrs["full_route_path"] == "/notes/{note_id}"
+    assert "get_session" in attrs["dependencies"] and node in hashes
+    # plain nested helpers are not added
+    assert [n for n in G.nodes if n.startswith("app/factory.py::create_app::")] == [node]

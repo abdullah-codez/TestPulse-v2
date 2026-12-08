@@ -25,6 +25,8 @@ import tree_sitter_python as ts_python
 import tree_sitter_typescript as ts_typescript
 from tree_sitter import Language, Node, Parser
 
+from testpulse.kb.graph.entry_points import _ROUTE_DECORATOR_PATTERN
+
 # Initialize Language grammars once
 PY_LANGUAGE = Language(ts_python.language())
 JS_LANGUAGE = Language(ts_javascript.language())
@@ -557,6 +559,16 @@ class CodeASTExtractor:
                     param_types=param_types,
                     local_types=self._extract_python_local_types(body_node, source),
                 ))
+
+                # Routes declared inside an app factory (`def create_app(): @app.get(...)`)
+                # are real entry points; other nested functions stay out of the graph.
+                if body_node is not None and not in_class:
+                    for child in _iter_py_declarations(body_node):
+                        if child.type == "decorated_definition" and any(
+                            _ROUTE_DECORATOR_PATTERN.search(_text(d, source).strip())
+                            for d in child.children if d.type == "decorator"
+                        ):
+                            walk_declarations(child, scoped, node_id, in_class=False)
 
             elif target_def.type == "class_definition":
                 name_node = target_def.child_by_field_name("name")

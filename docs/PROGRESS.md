@@ -24,6 +24,7 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - M1: added `runs.kind="prepare"`, `run_tests(purpose=, target=)`, a `pytest.ini` in the tests dir, `--tb=long` (the failure parser needs it), `procps` in the image, `LLMAuthError`.
 - M1 review: ORM models are found in three styles (`DeclarativeBase` class, `declarative_base()`, SQLModel `table=True`); app objects also via factory functions; db dependency falls back to `Depends(name)` in source. Test apps `tests/fixtures/legacy_app`, `tests/fixtures/sqlmodel_app`.
 - M1 review: `ROLE_MAX_OUTPUT["setup_writer"]` raised 12000 → 32000 (reasoning used ~9.8k on ShopLite). Differs from the milestone file.
+- M1 review: route-decorated functions nested in a function (app factories) are now graph nodes and entry points, id `file::create_app::handler`; other nested functions stay out.
 - M1: `TESTPULSE_PROFILE` is the field `default_profile`, because `Settings.profile()` is a method.
 
 ## Known gaps
@@ -35,7 +36,6 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - Coverage collection and mutants are `NotImplementedError` stubs. M3.
 - `.env` and `.testpulse/` are resolved from the current directory; matters when MCP starts elsewhere. M5.
 - Embedding calls are not recorded in the ledger, so run cost excludes them. M5 report.
-- Routes declared inside an app factory (`create_app()`) are not detected as entry points (legacy_app shows 0 routes). Fix in the graph before M2 ranking relies on it.
 - Run snapshots under `.testpulse/runs/` are never pruned.
 
 ## Live run numbers
