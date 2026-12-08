@@ -189,7 +189,7 @@ Score of `20261208-185513-315538` (run before the change that saves the twin as 
 | high | 4 | 4 | 100% |
 | all | 6 | 6 | 100% |
 
-Offline: `pytest` 214 passed, `ruff check .` clean (226 after the final review fixes). The MCP check used the SDK's stdio client; the user's Claude Code configuration was not changed (command in `README.md`).
+Offline: `pytest` 214 passed, `ruff check .` clean (225 after the final review fixes). The MCP check used the SDK's stdio client; the user's Claude Code configuration was not changed (command in `README.md`).
 
 ### Final review confirmation run
 
