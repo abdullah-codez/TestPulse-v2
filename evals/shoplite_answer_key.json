@@ -1,0 +1,471 @@
+{
+  "_comment": "Ground truth for the ShopLite benchmark (tests/fixtures/ecommerce_app). Kept OUTSIDE the app so it never enters the knowledge base or any prompt.",
+  "app_path": "fixtures/shoplite",
+  "routes": [
+    [
+      "GET",
+      "/health",
+      "app/main.py::health"
+    ],
+    [
+      "POST",
+      "/auth/register",
+      "app/routers/auth.py::register"
+    ],
+    [
+      "POST",
+      "/auth/login",
+      "app/routers/auth.py::login"
+    ],
+    [
+      "GET",
+      "/auth/me",
+      "app/routers/auth.py::me"
+    ],
+    [
+      "GET",
+      "/products",
+      "app/routers/products.py::list_products"
+    ],
+    [
+      "GET",
+      "/products/{product_id}",
+      "app/routers/products.py::get_product"
+    ],
+    [
+      "POST",
+      "/products",
+      "app/routers/products.py::create_product"
+    ],
+    [
+      "PATCH",
+      "/products/{product_id}/stock",
+      "app/routers/products.py::set_stock"
+    ],
+    [
+      "GET",
+      "/cart",
+      "app/routers/cart.py::view_cart"
+    ],
+    [
+      "POST",
+      "/cart/items",
+      "app/routers/cart.py::add_item"
+    ],
+    [
+      "PATCH",
+      "/cart/items/{product_id}",
+      "app/routers/cart.py::change_quantity"
+    ],
+    [
+      "DELETE",
+      "/cart/items/{product_id}",
+      "app/routers/cart.py::remove_item"
+    ],
+    [
+      "POST",
+      "/orders/checkout",
+      "app/routers/orders.py::checkout"
+    ],
+    [
+      "GET",
+      "/orders",
+      "app/routers/orders.py::my_orders"
+    ],
+    [
+      "GET",
+      "/orders/{order_id}",
+      "app/routers/orders.py::get_order"
+    ],
+    [
+      "POST",
+      "/orders/{order_id}/cancel",
+      "app/routers/orders.py::cancel"
+    ],
+    [
+      "PATCH",
+      "/orders/{order_id}/status",
+      "app/routers/orders.py::update_status"
+    ]
+  ],
+  "must_have_edges": [
+    [
+      "app/routers/orders.py::checkout",
+      "app/services/orders.py::checkout",
+      "calls"
+    ],
+    [
+      "app/routers/orders.py::checkout",
+      "app/security.py::get_current_user",
+      "depends_on"
+    ],
+    [
+      "app/routers/orders.py::update_status",
+      "app/security.py::require_admin",
+      "depends_on"
+    ],
+    [
+      "app/security.py::require_admin",
+      "app/security.py::get_current_user",
+      "depends_on"
+    ],
+    [
+      "app/security.py::get_current_user",
+      "app/database.py::get_db",
+      "depends_on"
+    ],
+    [
+      "app/security.py::get_current_user",
+      "app/security.py::decode_access_token",
+      "calls"
+    ],
+    [
+      "app/routers/cart.py::add_item",
+      "app/services/cart.py::add_to_cart",
+      "calls"
+    ],
+    [
+      "app/routers/cart.py::_cart_view",
+      "app/services/cart.py::get_cart_items",
+      "calls"
+    ],
+    [
+      "app/routers/orders.py::cancel",
+      "app/services/orders.py::get_order_for_user",
+      "calls"
+    ],
+    [
+      "app/routers/orders.py::cancel",
+      "app/services/orders.py::cancel_order",
+      "calls"
+    ],
+    [
+      "app/services/orders.py::cancel_order",
+      "app/services/orders.py::transition_order",
+      "calls"
+    ],
+    [
+      "app/services/orders.py::transition_order",
+      "app/services/orders.py::can_transition",
+      "calls"
+    ],
+    [
+      "app/services/orders.py::transition_order",
+      "app/services/inventory.py::release_stock",
+      "calls"
+    ],
+    [
+      "app/services/orders.py::checkout",
+      "app/services/pricing.py::price_order",
+      "calls"
+    ],
+    [
+      "app/services/orders.py::checkout",
+      "app/services/inventory.py::reserve_stock",
+      "calls"
+    ],
+    [
+      "app/services/orders.py::checkout",
+      "app/services/cart.py::get_cart_items",
+      "calls"
+    ],
+    [
+      "app/services/orders.py::checkout",
+      "app/services/orders.py::find_coupon",
+      "calls"
+    ],
+    [
+      "app/services/pricing.py::price_order",
+      "app/services/pricing.py::validate_coupon",
+      "calls"
+    ],
+    [
+      "app/services/pricing.py::price_order",
+      "app/services/pricing.py::coupon_discount_cents",
+      "calls"
+    ],
+    [
+      "app/services/pricing.py::price_order",
+      "app/services/pricing.py::shipping_cents",
+      "calls"
+    ],
+    [
+      "app/services/pricing.py::price_order",
+      "app/services/pricing.py::tax_cents",
+      "calls"
+    ],
+    [
+      "app/services/pricing.py::subtotal_cents",
+      "app/services/pricing.py::line_total_cents",
+      "calls"
+    ],
+    [
+      "app/services/cart.py::add_to_cart",
+      "app/services/inventory.py::ensure_available",
+      "calls"
+    ],
+    [
+      "app/services/inventory.py::reserve_stock",
+      "app/services/inventory.py::ensure_available",
+      "calls"
+    ],
+    [
+      "app/security.py::verify_password",
+      "app/security.py::hash_password",
+      "calls"
+    ]
+  ],
+  "must_not_have_edges": [
+    [
+      "app/routers/orders.py::checkout",
+      "app/routers/orders.py::checkout"
+    ],
+    [
+      "app/services/orders.py::checkout",
+      "app/routers/orders.py::checkout"
+    ],
+    [
+      "app/services/orders.py::checkout",
+      "app/services/orders.py::checkout"
+    ],
+    [
+      "app/routers/cart.py::view_cart",
+      "app/services/orders.py::checkout"
+    ]
+  ],
+  "bugs": [
+    {
+      "id": "N1",
+      "title": "Sales tax truncates instead of rounding half-up (1007 cents -> 80, documented 81)",
+      "site": "app/services/pricing.py::tax_cents",
+      "doc": "Pricing > Sales tax",
+      "level": "unit",
+      "reachable_from": [
+        "app/services/pricing.py::price_order",
+        "app/services/orders.py::checkout",
+        "app/routers/orders.py::checkout"
+      ],
+      "fix": {
+        "file": "app/services/pricing.py",
+        "buggy": "    return taxable_cents * TAX_RATE_BPS // 10_000",
+        "fixed": "    return (taxable_cents * TAX_RATE_BPS + 5_000) // 10_000"
+      }
+    },
+    {
+      "id": "N2",
+      "title": "Coupon minimum checked against the subtotal after the loyalty discount (documented: before any discount)",
+      "site": "app/services/pricing.py::price_order",
+      "doc": "Coupons > Coupon validity",
+      "level": "unit",
+      "reachable_from": [
+        "app/services/orders.py::checkout",
+        "app/routers/orders.py::checkout"
+      ],
+      "fix": {
+        "file": "app/services/pricing.py",
+        "buggy": "        validate_coupon(coupon, subtotal - discount, today or date.today())",
+        "fixed": "        validate_coupon(coupon, subtotal, today or date.today())"
+      }
+    },
+    {
+      "id": "N3",
+      "title": "Stock reservation is not all-or-nothing (earlier lines decremented before a later line fails)",
+      "site": "app/services/inventory.py::reserve_stock",
+      "doc": "Stock",
+      "level": "unit",
+      "reachable_from": [
+        "app/services/orders.py::checkout",
+        "app/routers/orders.py::checkout"
+      ],
+      "fix": {
+        "file": "app/services/inventory.py",
+        "buggy": "    for product, quantity in items:\n        ensure_available(product, quantity)\n        product.stock -= quantity\n",
+        "fixed": "    for product, quantity in items:\n        ensure_available(product, quantity)\n    for product, quantity in items:\n        product.stock -= quantity\n"
+      }
+    },
+    {
+      "id": "N4",
+      "title": "Setting a cart line's quantity to 0 keeps the line (documented: removes it)",
+      "site": "app/services/cart.py::update_quantity",
+      "doc": "Cart",
+      "level": "integration",
+      "reachable_from": [
+        "app/routers/cart.py::change_quantity"
+      ],
+      "fix": {
+        "file": "app/services/cart.py",
+        "buggy": "        raise CartItemNotFoundError(product_id)\n    ensure_available(item.product, quantity)\n",
+        "fixed": "        raise CartItemNotFoundError(product_id)\n    if quantity == 0:\n        db.delete(item)\n        db.commit()\n        return item\n    ensure_available(item.product, quantity)\n"
+      }
+    },
+    {
+      "id": "N5",
+      "title": "Login is case-sensitive on email (documented: emails are case-insensitive)",
+      "site": "app/routers/auth.py::login",
+      "doc": "Accounts",
+      "level": "integration",
+      "reachable_from": [],
+      "fix": {
+        "file": "app/routers/auth.py",
+        "buggy": "    user = db.scalar(select(User).where(User.email == payload.email.strip()))",
+        "fixed": "    user = db.scalar(select(User).where(User.email == payload.email.strip().lower()))"
+      }
+    },
+    {
+      "id": "N6",
+      "title": "Refunding an order restocks its items (documented: refunds do not restock)",
+      "site": "app/services/orders.py::transition_order",
+      "doc": "Stock",
+      "level": "unit",
+      "reachable_from": [
+        "app/routers/orders.py::update_status"
+      ],
+      "fix": {
+        "file": "app/services/orders.py",
+        "buggy": "    if requested in (OrderStatus.CANCELLED, OrderStatus.REFUNDED):\n",
+        "fixed": "    if requested is OrderStatus.CANCELLED:\n"
+      }
+    }
+  ],
+  "eval_targets": {
+    "unit": [
+      "app/services/pricing.py::tax_cents",
+      "app/services/pricing.py::price_order",
+      "app/services/inventory.py::reserve_stock",
+      "app/services/orders.py::transition_order"
+    ],
+    "integration": [
+      "app/routers/cart.py::change_quantity",
+      "app/routers/auth.py::login"
+    ]
+  },
+  "control_targets": {
+    "_comment": "Correct code in the current version.",
+    "nodes": [
+      "app/services/pricing.py::shipping_cents"
+    ]
+  },
+  "doc_expectations": {
+    "app/services/pricing.py::shipping_cents": [
+      "Shipping"
+    ],
+    "app/services/pricing.py::validate_coupon": [
+      "Coupon validity"
+    ],
+    "app/services/pricing.py::coupon_discount_cents": [
+      "Coupon amounts"
+    ],
+    "app/services/pricing.py::price_order": [
+      "Discount order of operations",
+      "Sales tax",
+      "Coupon validity",
+      "Shipping"
+    ],
+    "app/services/pricing.py::tax_cents": [
+      "Sales tax"
+    ],
+    "app/services/pricing.py::loyalty_discount_cents": [
+      "Loyalty tiers"
+    ],
+    "app/services/cart.py::add_to_cart": [
+      "Cart"
+    ],
+    "app/services/orders.py::transition_order": [
+      "Order lifecycle",
+      "Refund window",
+      "Stock"
+    ],
+    "app/services/orders.py::get_order_for_user": [
+      "Order visibility and ownership"
+    ],
+    "app/services/orders.py::checkout": [
+      "Stock",
+      "Discount order of operations",
+      "Coupon validity"
+    ],
+    "app/security.py::get_current_user": [
+      "Accounts"
+    ],
+    "app/security.py::decode_access_token": [
+      "Accounts"
+    ],
+    "app/services/inventory.py::reserve_stock": [
+      "Stock"
+    ],
+    "app/routers/orders.py::checkout": [
+      "Orders",
+      "Stock",
+      "Discount order of operations"
+    ],
+    "app/routers/cart.py::add_item": [
+      "Cart"
+    ],
+    "app/routers/cart.py::change_quantity": [
+      "Cart"
+    ],
+    "app/routers/orders.py::get_order": [
+      "Order visibility and ownership",
+      "Orders"
+    ],
+    "app/routers/orders.py::cancel": [
+      "Order lifecycle",
+      "Order visibility and ownership"
+    ],
+    "app/routers/orders.py::update_status": [
+      "Order lifecycle",
+      "Refund window"
+    ],
+    "app/routers/auth.py::login": [
+      "Accounts"
+    ],
+    "app/services/cart.py::update_quantity": [
+      "Cart"
+    ]
+  },
+  "retired_bugs": [
+    {
+      "id": "B1",
+      "title": "Free shipping excludes an order of exactly $50.00 (uses > instead of >=)",
+      "site": "app/services/pricing.py::shipping_cents"
+    },
+    {
+      "id": "B2",
+      "title": "Coupon rejected on its expiry date (today >= expires_on instead of >)",
+      "site": "app/services/pricing.py::validate_coupon"
+    },
+    {
+      "id": "B3",
+      "title": "Percent coupon ignores max_discount_cents cap",
+      "site": "app/services/pricing.py::coupon_discount_cents"
+    },
+    {
+      "id": "B4",
+      "title": "Tax computed on the pre-discount subtotal instead of the discounted subtotal",
+      "site": "app/services/pricing.py::price_order"
+    },
+    {
+      "id": "B5",
+      "title": "Re-adding a cart product overwrites the quantity instead of incrementing; combined quantity not stock-checked",
+      "site": "app/services/cart.py::add_to_cart"
+    },
+    {
+      "id": "B6",
+      "title": "Shipped orders can be cancelled (SHIPPED -> CANCELLED allowed)",
+      "site": "app/services/orders.py::transition_order"
+    },
+    {
+      "id": "B7",
+      "title": "Users can read and cancel other customers' orders (no ownership check)",
+      "site": "app/services/orders.py::get_order_for_user"
+    }
+  ],
+  "retired_bugs_note": "B1-B7 (first live eval, 2026-11-18) were restored to correct code before seeding N1-N6.",
+  "writer_eval_targets": {
+    "app/services/pricing.py::tax_cents": "unit",
+    "app/services/pricing.py::price_order": "unit",
+    "app/services/inventory.py::reserve_stock": "unit",
+    "app/services/orders.py::transition_order": "unit",
+    "app/routers/cart.py::change_quantity": "integration",
+    "app/routers/auth.py::login": "integration"
+  }
+}

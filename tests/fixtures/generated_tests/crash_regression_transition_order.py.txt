@@ -1,0 +1,296 @@
+from datetime import date
+
+import pytest
+
+from app.models import Order, OrderItem, OrderStatus, Product
+from app.services.orders import (
+    InvalidTransitionError,
+    RefundWindowExpiredError,
+    transition_order,
+)
+
+
+class FakeSession:
+    def __init__(self, products=None):
+        self.products = {product.id: product for product in (products or [])}
+        self.commit_count = 0
+        self.refresh_calls = []
+        self.get_calls = []
+        self.product_get_calls = []
+
+    def commit(self):
+        self.commit_count += 1
+
+    def refresh(self, instance):
+        self.refresh_calls.append(instance)
+
+    def get(self, model, ident):
+        self.get_calls.append((model, ident))
+        if model is Product:
+            self.product_get_calls.append(ident)
+            return self.products.get(ident)
+        return None
+
+
+def _build_db_and_order(status, delivered_on=None, item_specs=None, order_id=1):
+    item_specs = item_specs or []
+    products = []
+    items = []
+    for index, spec in enumerate(item_specs, start=1):
+        product = Product(id=index, stock=spec["product_stock"])
+        products.append(product)
+        items.append(OrderItem(product_id=index, quantity=spec["quantity"]))
+
+    order = Order(
+        id=order_id,
+        user_id=1,
+        status=status,
+        subtotal_cents=1000,
+        discount_cents=0,
+        tax_cents=0,
+        shipping_cents=0,
+        total_cents=1000,
+        delivered_on=delivered_on,
+    )
+    order.items = items
+    db = FakeSession(products)
+    return db, order, products
+
+
+def test_case_1_pending_to_paid_commits_and_refreshes():
+    db, order, _products = _build_db_and_order("pending", None, [], order_id=1)
+
+    transition_order(db, order, OrderStatus.PAID, today=date(2024, 5, 1))
+
+    assert order.status == "paid"
+    assert order.delivered_on is None
+    assert db.commit_count == 1
+    assert db.refresh_calls == [order]
+    assert db.product_get_calls == []
+
+
+def test_case_2_pending_to_cancelled_restocks_product():
+    db, order, products = _build_db_and_order(
+        "pending",
+        None,
+        [{"quantity": 2, "product_stock": 5}],
+        order_id=2,
+    )
+
+    transition_order(db, order, OrderStatus.CANCELLED, today=date(2024, 5, 1))
+
+    assert order.status == "cancelled"
+    assert products[0].stock == 7
+    assert order.delivered_on is None
+    assert db.commit_count == 1
+    assert db.refresh_calls == [order]
+
+
+def test_case_3_paid_to_shipped_no_restock():
+    db, order, products = _build_db_and_order(
+        "paid",
+        None,
+        [{"quantity": 2, "product_stock": 5}],
+        order_id=3,
+    )
+
+    transition_order(db, order, OrderStatus.SHIPPED, today=date(2024, 5, 1))
+
+    assert order.status == "shipped"
+    assert products[0].stock == 5
+    assert order.delivered_on is None
+    assert db.commit_count == 1
+    assert db.product_get_calls == []
+
+
+def test_case_4_shipped_to_delivered_stamps_date():
+    db, order, products = _build_db_and_order(
+        "shipped",
+        None,
+        [{"quantity": 2, "product_stock": 5}],
+        order_id=4,
+    )
+
+    transition_order(db, order, OrderStatus.DELIVERED, today=date(2024, 5, 10))
+
+    assert order.status == "delivered"
+    assert order.delivered_on == date(2024, 5, 10)
+    assert products[0].stock == 5
+    assert db.commit_count == 1
+    assert db.refresh_calls == [order]
+
+
+def test_case_5_refund_does_not_restock():
+    db, order, products = _build_db_and_order(
+        "delivered",
+        date(2024, 5, 1),
+        [{"quantity": 2, "product_stock": 5}],
+        order_id=5,
+    )
+
+    transition_order(db, order, OrderStatus.REFUNDED, today=date(2024, 5, 20))
+
+    assert order.status == "refunded"
+    assert products[0].stock == 5
+    assert db.product_get_calls == []
+    assert db.commit_count == 1
+
+
+def test_case_6_refund_allowed_at_thirty_days():
+    db, order, _products = _build_db_and_order(
+        "delivered",
+        date(2024, 4, 1),
+        [],
+        order_id=6,
+    )
+
+    transition_order(db, order, OrderStatus.REFUNDED, today=date(2024, 5, 1))
+
+    assert order.status == "refunded"
+    assert db.commit_count == 1
+    assert db.refresh_calls == [order]
+
+
+def test_case_7_refund_rejected_at_thirty_one_days():
+    db, order, products = _build_db_and_order(
+        "delivered",
+        date(2024, 4, 1),
+        [{"quantity": 2, "product_stock": 5}],
+        order_id=7,
+    )
+
+    with pytest.raises(RefundWindowExpiredError) as exc_info:
+        transition_order(db, order, OrderStatus.REFUNDED, today=date(2024, 5, 2))
+
+    assert exc_info.value.args == (order.id,)
+    assert order.status == "delivered"
+    assert products[0].stock == 5
+    assert db.commit_count == 0
+
+
+def test_case_8_refund_rejected_without_delivery_date():
+    db, order, _products = _build_db_and_order(
+        "delivered",
+        None,
+        [],
+        order_id=8,
+    )
+
+    with pytest.raises(RefundWindowExpiredError) as exc_info:
+        transition_order(db, order, OrderStatus.REFUNDED, today=date(2024, 5, 1))
+
+    assert exc_info.value.args == (order.id,)
+    assert order.status == "delivered"
+    assert db.commit_count == 0
+
+
+def test_case_9_pending_to_shipped_invalid():
+    db, order, products = _build_db_and_order(
+        "pending",
+        None,
+        [{"quantity": 2, "product_stock": 5}],
+        order_id=9,
+    )
+
+    with pytest.raises(InvalidTransitionError) as exc_info:
+        transition_order(db, order, OrderStatus.SHIPPED, today=date(2024, 5, 1))
+
+    exc = exc_info.value
+    assert exc.current == OrderStatus.PENDING
+    assert exc.requested == OrderStatus.SHIPPED
+    assert str(exc) == "cannot move order from pending to shipped"
+    assert products[0].stock == 5
+    assert db.commit_count == 0
+
+
+def test_case_10_shipped_to_cancelled_invalid():
+    db, order, products = _build_db_and_order(
+        "shipped",
+        None,
+        [{"quantity": 2, "product_stock": 5}],
+        order_id=10,
+    )
+
+    with pytest.raises(InvalidTransitionError) as exc_info:
+        transition_order(db, order, OrderStatus.CANCELLED, today=date(2024, 5, 1))
+
+    assert str(exc_info.value) == "cannot move order from shipped to cancelled"
+    assert products[0].stock == 5
+    assert db.commit_count == 0
+
+
+def test_case_11_delivered_to_cancelled_invalid():
+    db, order, _products = _build_db_and_order(
+        "delivered",
+        date(2020, 1, 1),
+        [{"quantity": 2, "product_stock": 5}],
+        order_id=11,
+    )
+
+    with pytest.raises(InvalidTransitionError) as exc_info:
+        transition_order(db, order, OrderStatus.CANCELLED, today=date(2024, 5, 1))
+
+    assert str(exc_info.value) == "cannot move order from delivered to cancelled"
+    assert not isinstance(exc_info.value, RefundWindowExpiredError)
+    assert db.commit_count == 0
+
+
+def test_case_12_cancelled_to_paid_invalid():
+    db, order, _products = _build_db_and_order(
+        "cancelled",
+        None,
+        [],
+        order_id=12,
+    )
+
+    with pytest.raises(InvalidTransitionError) as exc_info:
+        transition_order(db, order, OrderStatus.PAID, today=date(2024, 5, 1))
+
+    assert str(exc_info.value) == "cannot move order from cancelled to paid"
+    assert db.commit_count == 0
+
+
+def test_case_13_refunded_to_pending_invalid():
+    db, order, _products = _build_db_and_order(
+        "refunded",
+        date(2024, 5, 1),
+        [],
+        order_id=13,
+    )
+
+    with pytest.raises(InvalidTransitionError) as exc_info:
+        transition_order(db, order, OrderStatus.PENDING, today=date(2024, 5, 1))
+
+    assert str(exc_info.value) == "cannot move order from refunded to pending"
+    assert db.commit_count == 0
+
+
+def test_case_14_paid_to_cancelled_restocks_product():
+    db, order, products = _build_db_and_order(
+        "paid",
+        None,
+        [{"quantity": 3, "product_stock": 4}],
+        order_id=14,
+    )
+
+    transition_order(db, order, OrderStatus.CANCELLED, today=date(2024, 5, 1))
+
+    assert order.status == "cancelled"
+    assert products[0].stock == 7
+    assert order.delivered_on is None
+    assert db.commit_count == 1
+    assert db.refresh_calls == [order]
+
+
+def test_case_15_invalid_stored_status_raises_value_error():
+    db, order, _products = _build_db_and_order(
+        "bogus",
+        None,
+        [],
+        order_id=15,
+    )
+
+    with pytest.raises(ValueError):
+        transition_order(db, order, OrderStatus.PAID, today=date(2024, 5, 1))
+
+    assert db.commit_count == 0

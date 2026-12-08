@@ -1,0 +1,5 @@
+.venv
+.env
+.testpulse/
+__pycache__
+*.egg-info
