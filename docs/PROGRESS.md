@@ -10,7 +10,7 @@ Update at the end of every session. Keep each entry short: what is done, what is
 | M2 Rule Book + Plan | **done** (ranking item partly met, see Known gaps) | 2026-12-08 |
 | M3 Protect tests | **done** (wall-time item not met, see Live run numbers) | 2026-12-08 |
 | M4 Bug-hunting (pass-then-pin) + eval | **done** (confirmation run after review: 5 of 6, all by pinned tests; earlier runs 3-4) | 2026-12-08 |
-| M5 Evidence ladder, report, MCP, verify_change | not started | |
+| M5 Evidence ladder, report, MCP, verify_change | **done** (Stretch not built; see Known gaps) | 2026-12-08 |
 
 ## Decisions
 
@@ -70,29 +70,46 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - M4 review: the ledger opens only after `PRAGMA quick_check` passes; a damaged file is moved to `ledger.corrupt-<time>.db` and `LedgerCorrupt` stops the command. All ledger sessions in a process run one at a time (`db._SESSION_LOCK`). `finish_run` and process exit run `PRAGMA wal_checkpoint(TRUNCATE)`, and exit disposes the engines, so no process leaves a write-ahead log behind. `busy_timeout` stays 5000 (rule 9).
 - M4 review: `_draft` also retries when the Writer's module has no readable test, with a changed message so a cached reply is not replayed.
 - M4: `score.py` follows the milestone definitions, so a protect test that locks a bug in also counts as "broken" (it fails on `fixed`). It scores only suites saved by the given run.
+- M5: Must tasks and the Should tasks (tests, live regression demo, precision in `evals/score.py`) are in; the Stretch task 9 is not.
+- M5: the installed `mcp` SDK is 2.x, where `FastMCP` is `mcp.server.mcpserver.MCPServer`; `mcp_server.py` imports whichever exists.
+- M5: `.env` and a relative `workspace_dir` resolve from `TESTPULSE_HOME`, else the TestPulse checkout, so MCP can start in any folder. `LITELLM_MODE=PRODUCTION` stops litellm reading a client `.env`; sandbox subprocesses get `stdin=DEVNULL` so they cannot eat the MCP stream.
+- M5: change runs use two stable knowledge bases (the repo's workspace id for head, `<id>_base` for base) instead of ids computed from the export folders.
+- M5: a function that reads a changed module-level value or class field counts as changed, not only one whose own AST differs (a threshold edit changes no function body).
+- M5: replay runs each saved suite on base and head; a new exception is a behaviour change; only a setup, collection or timeout failure is "suite broken on head". Pinned tests are never rewritten: the new value is read from the failure message.
+- M5: targets without a suite get structural tests on base first; targets whose changes are all `intended` get an updated suite (passing pinned tests kept); changed targets with no value change are only rule-hunted and their suite re-hashed.
+- M5: `assign_tier` checks the drop row first, then needs_decision, medium, confirmed/high, so every combination has one tier.
+- M5: when a pinned test is kept as a candidate, its twin is also saved as a protect test of today's value. Without it the first N1-fix run showed no behaviour change, because no saved test used a rounding-sensitive input. It can raise the scorer's "broken" and "protect encodes a bug" counts.
+- M5: one verification run at a time per process; the API registers the run before answering, `/findings` is 409 while it runs, and only local Host headers are accepted. `change --head` defaults to the working tree.
 
 ## Known gaps
 
 <!-- One line each: what is missing or weak, and where it should be handled. -->
 
 - LLM answers are cached, so re-running a failed `prepare` replays them; set `TESTPULSE_LLM_CACHE=false` to retry.
-- `.env` and `.testpulse/` are resolved from the current directory; matters when MCP starts elsewhere. M5.
-- Embedding calls are not recorded in the ledger, so run cost excludes them. M5 report.
+- Embedding calls are not recorded in the ledger, so run cost excludes them.
 - Run snapshots under `.testpulse/runs/` are never pruned.
 - Ranking (M2 review): the spec score is led by cyclomatic complexity, so one-line rule sites rank low. On ShopLite (48 candidates) the bug sites rank N6 3, N2 4, N4 17, N3 25, N5 31, N1 46. Tried rule-led scores and coverage-aware greedy selection; neither lifts the short sites without tuning to ShopLite, so the formula stays as specified. Evals pass explicit targets; for real runs `plan` prints how many linked rules the chosen targets cover (66 of 120 at the default 10) so `--max` can be raised.
-- Rule cards are cached by section text only, so code added or renamed later is not linked until the docs or the prompt change. M5 `verify_change`.
-- M3: wall time per target is over the 120 s goal, mostly sandbox runs (see Live run numbers). Fewer or batched runs per target not tried. M5.
+- Rule cards are cached by section text only, so code added or renamed later is not linked until the docs or the prompt change (also in `verify_change`).
+- M3: wall time per target is over the 120 s goal, mostly sandbox runs (see Live run numbers). Fewer or batched runs per target not tried.
 - M3: Check 0 does not reject a typed `assert`; the prompt forbids it, and in the final live run every saved assert came from `observe()`.
 - M3: `psutil` is not installed, so free RAM never limits `effective_workers`.
-- M3: an app crash met while testing (live run 1: cart quantity 0 raised `ValueError`; it is the planted bug N4 in `update_quantity`, not a network problem) is only in the work files, not reported. M5.
-- M3 review: Check 0 lets weak typed checks through (`assert (isinstance(x, str) and len(x) > 0) == True` in the login suite); the fix prompt's "keep the same observe() calls" conflicts with the non-primitive feedback; `load_suite` uses global settings while `save_suite` uses the run's.
+- M3: an app crash met while testing (live run 1: cart quantity 0 raised `ValueError`; it is the planted bug N4 in `update_quantity`, not a network problem) was only in the work files. Since M5 it is listed under Notes in `report.md`.
+- M3 review: Check 0 lets weak typed checks through (`assert (isinstance(x, str) and len(x) > 0) == True` in the login suite); the fix prompt's "keep the same observe() calls" conflicts with the non-primitive feedback.
 - M3: the full test suite takes about 6-7 minutes (sandbox subprocess tests).
 - M4: results vary between runs: 3, 3, 3, 4 of 6 bugs over four full runs (prompts changed between them); every bug except N5 was caught at least once. Only the last run used the final code. A second run on the final code was not made.
 - M4: N2 and N5 missed in the final run at debugging step 4 (twin inputs). N2: the twin used the standard tier, so "before any discount" never mattered. N5: the twin stored a mixed-case email and logged in lower-case; the candidate is right by the docs, but the answer key's fix lowercases only the input, so the test also fails on `fixed` and is scored "broken".
 - M4: real bug outside the answer key: `register` compares emails case-sensitively (run 3 candidate: 409 expected, 201 observed). Scored "broken" because no answer-key fix changes it.
-- M4: the oracle waives many `price_order` rules (8-9 of 21) because a single rule card does not define the other amounts the observed value depends on. Giving the oracle the module's other cards would break the one-card-per-test design; left for M5.
+- M4: the oracle waives many `price_order` rules (8-9 of 21) because a single rule card does not define the other amounts the observed value depends on. Giving the oracle the module's other cards would break the one-card-per-test design; not changed in M5.
 - M4 (review): run 4 left the ledger corrupted, not just short: `mutants` and `suite_tests` unreadable, index mismatches in `obligations` and `llm_cache`, every write failing. Rows after 16:36:42 (when the target workers first wrote in parallel) were lost; the file was last written when `score.py` exited at 17:00:48 while the test suite and ad-hoc reads started. Not reproduced in stress tests (8 threads; 3 processes), so the exact trigger is unknown. Recovered: the old file is `.testpulse/ledger.corrupt-20261208.db`; every readable row was copied into a fresh ledger (191 of 196 mutant rows). Guarded by the integrity check, the single session lock and checkpoints (see Decisions); the confirmation run and its scoring left the ledger intact and complete. Avoid running a scorer, the test suite and a live run on the same workspace at once.
 - M4: `evals/score.py` runs 9 variants with the local backend; about 10 minutes on ShopLite.
+- M5: saved tests may build their inputs from application constants (`FREE_SHIPPING_THRESHOLD_CENTS - 1`), so they move with the constant and miss its change. In demo 2 only `price_order`'s test and the rule hunt caught it. Next fix to try: a Writer prompt line asking for literal inputs.
+- M5: one bug can give several findings (one per broken rule or per test); they are not merged.
+- M5: failure localisation shows only the app frame or the return line, not the changed constant, so the triage judge has little to go on.
+- M5: the run lock is per process; do not run the CLI, API and MCP server on one workspace at the same time.
+- M5: in change runs, hunt-only targets show 0% line coverage in the report, and the base and head phases share one work folder per target.
+- M5: the REST API has no authentication (localhost only).
+- M5: N4 was missed in the scored run (the twin hit a JSON decode error and was marked infeasible).
+- M5: Stretch task 9 not built.
 
 ## Live run numbers
 
@@ -141,6 +158,30 @@ Run 4 per bug (debugging step that failed for a miss):
 | N6 | yes | yes | `test_refund_does_not_restock_product` (3 vs 7) | - |
 
 Final run: 50 tests (32 pinned, 18 protect), broken 2, encode a bug: pinned 0, protect 1. Rule items: 26 closed, 6 finding, 12 waived, 2 infeasible, 0 open. Targeted debug runs on one or two targets: 5 runs, $0.035. All M4 live LLM spend: about $0.36 (ledger $0.288, of which run 4 kept only $0.009 of its $0.079).
+
+### M5 live runs (docker, standard)
+
+| Run | What | Result | LLM calls | Cost | Wall s |
+|---|---|---|---|---|---|
+| `20261208-185513-315538` | `snapshot --eval shoplite` on a copy, 6 targets | 6 findings: **confirmed 2, high 4**, medium 0, needs_decision 0 | 333 + 12 cached | $0.0890 | 881 |
+| `20261208-192023-dff285` | demo 1, first try (base to N1 fix) | 0 behaviour changes (led to saving the twin as a protect test) | 8 + 4 cached | $0.0009 | 134 |
+| `20261208-192633-26e83d` | `tax_cents` snapshot on base, new code | 3 confirmed, 5 tests | 19 + 10 cached | $0.0034 | 127 |
+| `20261208-192845-d5e336` | demo 1: N1 fix | **3 behaviour changes, all `intended` (80 to 81), no regression**, suite updated, 0 findings | 25 + 2 cached | $0.0073 | 168 |
+| `20261208-193203-f60aec` | demo 2: shipping threshold 5000 to 6000, same task text | **1 `regression`** (shipping 0 to 599), 1 high finding | 13 | $0.0033 | 100 |
+| `20261208-193540-cce3fe` | REST API: `/health`, `POST /runs/snapshot`, findings, report (`tax_cents`) | done, 2 confirmed | - | $0.0050 | - |
+| `20261208-193755-a7bb2e` | MCP stdio (official SDK client) `verify_snapshot` (`tax_cents`) | 2 confirmed, report path returned | - | $0.0038 | 117 |
+
+All M5 live LLM spend: **$0.113** (ledger $0.6769 to $0.7896; embeddings not counted). The N1 pinned tests from the base snapshot, re-run unchanged in docker, fail on base and pass on the fix.
+
+Score of `20261208-185513-315538`: **5 of 6 bugs (N1 N2 N3 N5 N6), all by pinned tests**; N4 missed. 51 tests (33 pinned, 18 protect), broken 2, encode a bug: pinned 0, protect 2.
+
+| Findings tier | True | All | Precision |
+|---|---|---|---|
+| confirmed | 2 | 2 | 100% |
+| high | 4 | 4 | 100% |
+| all | 6 | 6 | 100% |
+
+Offline: `pytest` 214 passed, `ruff check .` clean. The MCP check used the SDK's stdio client; the user's Claude Code configuration was not changed (command in `README.md`).
 
 ### M2 bug-linking check (card links the bug site with confidence >= 0.5, from the bug's doc section)
 

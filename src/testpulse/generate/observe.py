@@ -80,3 +80,34 @@ def rewrite_observes(test: GeneratedTest, values: list[str]) -> str:
         end = _offset(line_starts, statement.end_lineno, statement.end_col_offset)
         data = data[:start] + f"assert {text} == {value}".encode() + data[end:]
     return data.decode("utf-8")
+
+
+def unrewrite_asserts(test: GeneratedTest) -> tuple[str, list[tuple[str, str]]]:
+    """The reverse of `rewrite_observes`, for re-reading a protect test's values on new code:
+    every `assert <expr> == <literal>` statement becomes `observe(<expr>)`. Returns the new
+    source and (expression, recorded literal) per observe() call, in order."""
+    if test.pinned:
+        raise ValueError("a pinned test is never edited")
+    function = next((n for n in ast.parse(test.source).body
+                     if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)), None)
+    found: list[tuple[ast.Assert, str, str]] = []
+    for node in function.body if function else []:
+        if not (isinstance(node, ast.Assert) and node.msg is None
+                and isinstance(node.test, ast.Compare) and len(node.test.ops) == 1
+                and isinstance(node.test.ops[0], ast.Eq)):
+            continue
+        literal = ast.get_source_segment(test.source, node.test.comparators[0])
+        try:
+            ast.literal_eval(literal)
+        except (ValueError, SyntaxError):
+            continue
+        found.append((node, ast.get_source_segment(test.source, node.test.left), literal))
+    data = test.source.encode("utf-8")
+    line_starts = [0]
+    for line in data.splitlines(keepends=True):
+        line_starts.append(line_starts[-1] + len(line))
+    for node, expression, _ in reversed(found):
+        start = _offset(line_starts, node.lineno, node.col_offset)
+        end = _offset(line_starts, node.end_lineno, node.end_col_offset)
+        data = data[:start] + f"observe({expression})".encode() + data[end:]
+    return data.decode("utf-8"), [(expression, literal) for _, expression, literal in found]

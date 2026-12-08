@@ -120,6 +120,21 @@ def score(passed: dict[str, dict[str, bool]], modules: list[Module], bugs: list[
     }
 
 
+def precision(findings: list[dict], report: dict) -> dict:
+    """tier -> [true findings, findings]. A finding is true when its pinned test catches a
+    seeded bug. A real bug that is not in the answer key counts against precision."""
+    catching = {test for bug in report["bugs"] for test in bug["tests"]}
+    tiers: dict[str, list[int]] = {}
+    for finding in findings:
+        module = f"test_{target_slug('C-' + finding['id'].removeprefix('F-'))}.py::"
+        true = any(test.startswith(module) for test in catching)
+        for tier in (finding["tier"], "all"):
+            counts = tiers.setdefault(tier, [0, 0])
+            counts[0] += true
+            counts[1] += 1
+    return tiers
+
+
 def to_markdown(report: dict, run_id: str) -> str:
     out = [f"# Score of run {run_id}", "", "| bug | caught | by a pinned test | tests |",
            "|---|---|---|---|"]
@@ -134,6 +149,12 @@ def to_markdown(report: dict, run_id: str) -> str:
             f"Broken tests: {len(report['broken'])}.",
             f"Tests that encode a bug: pinned {len(report['encodes_bug_pinned'])}, "
             f"protect {len(report['encodes_bug_protect'])}."]
+    if report.get("precision"):
+        out += ["", "| findings tier | true | all | precision |", "|---|---|---|---|"]
+        for tier in ("confirmed", "high", "medium", "needs_decision", "all"):
+            if tier in report["precision"]:
+                true, total = report["precision"][tier]
+                out.append(f"| {tier} | {true} | {total} | {true / total:.0%} |")
     for title, names in (("Broken", report["broken"]),
                          ("Pinned tests that encode a bug", report["encodes_bug_pinned"])):
         if names:
@@ -167,6 +188,9 @@ def main(argv: list[str] | None = None) -> int:
         variants = build_variants(snapshot, key["bugs"], Path(work))
         passed = run_variants(variants, modules, support_files(tp_setup), env, settings)
     report = score(passed, modules, key["bugs"])
+    findings = run_dir / "findings.json"
+    if findings.exists():
+        report["precision"] = precision(json.loads(findings.read_text(encoding="utf-8")), report)
     markdown = to_markdown(report, args.run)
     (run_dir / "score.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     (run_dir / "score.md").write_text(markdown, encoding="utf-8")

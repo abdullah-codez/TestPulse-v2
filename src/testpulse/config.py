@@ -142,10 +142,23 @@ class Settings(BaseSettings):
         return max(1, int(min(limits)))
 
 
+def home_dir() -> Path:
+    """Where `.env` and a relative workspace live: TESTPULSE_HOME, else the TestPulse checkout
+    (an editable install), else the current directory. An MCP client starts the server inside
+    the repository under test, whose `.env` is not ours and which we never write to."""
+    if os.environ.get("TESTPULSE_HOME"):
+        return Path(os.environ["TESTPULSE_HOME"]).resolve()
+    checkout = Path(__file__).resolve().parents[2]
+    return checkout if (checkout / "pyproject.toml").is_file() else Path.cwd()
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     # TESTPULSE_ENV_FILE="" turns the .env file off (the test suite does this).
-    return Settings(_env_file=os.environ.get("TESTPULSE_ENV_FILE", ".env") or None)
+    env_file = os.environ.get("TESTPULSE_ENV_FILE", str(home_dir() / ".env"))
+    settings = Settings(_env_file=env_file or None)
+    settings.workspace_dir = (home_dir() / settings.workspace_dir).resolve()
+    return settings
 
 
 # The ported v1 modules import this object directly.

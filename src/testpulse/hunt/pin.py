@@ -250,6 +250,16 @@ def pin_test(twin: GeneratedTest, expected_src: str, rule: RuleCard,
         "derivation": oracle.derivation, "from_example": oracle.from_example})
 
 
+def keep_todays_value(job: TargetJob, twin: GeneratedTest) -> None:
+    """The twin of a failing rule test joins the suite as a protect test of today's value, so
+    that a later change at the rule's inputs is noticed (ARCHITECTURE §13, step 6)."""
+    recorded = twin.model_copy(update={
+        "kind": "protect", "source": rewrite_observes(twin, [twin.observed[0]])})
+    recorded = rename(recorded.model_copy(update={"name": twin.name}), {*job.tests, twin.name})
+    job.tests[recorded.name] = recorded
+    job.kept.append(recorded.name)
+
+
 def _more_samples(job: TargetJob, inp, observed: str) -> list[str]:
     samples: list[str] = []
     for n in range(2, job.profile.oracle_samples_on_failure + 1):
@@ -298,6 +308,7 @@ def hunt_rule(job: TargetJob, ob: Obligation) -> Candidate | None:
             target=job.target.node_id, test=pinned, rule=inp.rule, failure=runs[-1],
             observed_repr=observed, expected_repr=expected)
         job.candidates.append(candidate)
+        keep_todays_value(job, twin)
         candidate.oracle_samples = _more_samples(job, inp, observed)
         return candidate
     kinds = ", ".join("not run" if o is None else o.failure_kind or o.outcome for o in runs)

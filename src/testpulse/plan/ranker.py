@@ -53,6 +53,13 @@ def _excluded(attrs: dict, direct_rules: int, source_root: Path) -> bool:
     return _is_session_provider(name, source)
 
 
+def is_candidate(G: nx.DiGraph, node_id: str, cards: list[RuleCard], source_root: Path) -> bool:
+    """A function the ranking would consider testing."""
+    attrs = G.nodes[node_id]
+    return (attrs.get("node_type") in ("function", "method") and not attrs.get("is_test")
+            and not _excluded(attrs, len(cards_for(node_id, cards)), source_root))
+
+
 def rank_targets(G: nx.DiGraph, cards: list[RuleCard], hashes: dict[str, str], max_targets: int,
                  explicit: list[str] | None = None, *, source_root: Path) -> list[Target]:
     """The riskiest `max_targets` functions, or exactly the `explicit` ones."""
@@ -90,10 +97,6 @@ def rank_targets(G: nx.DiGraph, cards: list[RuleCard], hashes: dict[str, str], m
                              f"method ids like 'app/module.py::name'.{hint}")
         return [build(n) for n in dict.fromkeys(explicit)]
 
-    targets = [
-        build(n) for n in callables
-        if not G.nodes[n].get("is_test")
-        and not _excluded(G.nodes[n], len(cards_for(n, cards)), source_root)
-    ]
+    targets = [build(n) for n in callables if is_candidate(G, n, cards, source_root)]
     targets.sort(key=lambda t: (-t.score, t.node_id))
     return targets[:max_targets]

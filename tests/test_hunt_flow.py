@@ -53,11 +53,15 @@ def test_finding_closed_and_waived(make_job) -> None:  # noqa: F811
     assert (candidate.expected_repr, candidate.observed_repr) == ("1200", "1000")
     assert candidate.oracle_samples == ["1200", "1100"]  # asked only after the failure
     assert "assert order_total(250, 4) == 1200" in candidate.test.source
-    assert job.kept == ["test_total_3"]
+    # today's value at the disputed inputs is protected too; the pinned test itself is not kept
+    assert job.kept == ["test_total_4_2", "test_total_3"]
+    assert "assert order_total(250, 4) == 1000" in job.tests["test_total_4_2"].source
+    assert not job.tests["test_total_4_2"].pinned
     assert job.obligations["O3"].reason == "wrong layer"
 
     contribution_filter(job)
-    assert job.kept == ["test_total_3"] and job.obligations["O2"].status == "closed"
+    assert job.kept == ["test_total_4_2", "test_total_3"]
+    assert job.obligations["O2"].status == "closed"
 
 
 def test_a_twin_gets_one_fix_round_then_the_item_is_infeasible(make_job) -> None:  # noqa: F811

@@ -67,3 +67,10 @@ def test_a_missing_buggy_string_fails_loudly(tmp_path: Path) -> None:
     (app / "calc.py").write_text("x = 1\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="B1"):
         score.build_variants(app, BUGS, tmp_path / "variants")
+
+
+def test_precision_counts_findings_whose_pinned_test_catches_a_bug() -> None:
+    report = {"bugs": [{"tests": ["test_C_a_py__f_1.py::test_x"]}]}
+    findings = [{"id": "F-a_py__f-1", "tier": "confirmed"}, {"id": "F-a_py__f-2", "tier": "medium"}]
+    assert score.precision(findings, report) == {
+        "confirmed": [1, 1], "medium": [0, 1], "all": [1, 2]}

@@ -82,13 +82,15 @@ class KnowledgeBase:
         qdrant_path: str | Path | None = None,
         embedder_fn: Callable[[list[str]], list[list[float]]] | None = None,
         query_embedder_fn: Callable[[str], list[float]] | None = None,
+        workspace_id: str | None = None,
     ) -> None:
         self.workspace_path = Path(workspace_path).resolve()
         if not self.workspace_path.is_dir():
             raise KnowledgeBaseError(f"Workspace path does not exist or is not a directory: {self.workspace_path}")
 
         self.extra_doc_paths = [Path(p) for p in extra_doc_paths]
-        self.workspace_id = compute_workspace_id(self.workspace_path)
+        # given when the code sits in a run's export of the repository (verify_change)
+        self.workspace_id = workspace_id or compute_workspace_id(self.workspace_path)
         self.kb_dir = Path(kb_root or settings.kb_dir).resolve() / self.workspace_id
         self.qdrant_path = Path(qdrant_path or settings.qdrant_path).resolve()
         self.code_collection = f"tp_{self.workspace_id}_code"

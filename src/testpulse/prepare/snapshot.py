@@ -70,6 +70,7 @@ def sync_knowledge_base(
     *,
     embedder_fn: Callable[[list[str]], list[list[float]]] | None = None,
     query_embedder_fn: Callable[[str], list[float]] | None = None,
+    workspace_id: str | None = None,
 ) -> KnowledgeBase:
     """
     Build or update the knowledge base. When no file changed since the last build, nothing is
@@ -77,7 +78,8 @@ def sync_knowledge_base(
     """
     assert_outside_repo(repo_path, settings.workspace_dir)
     kb = KnowledgeBase(repo_path, kb_root=settings.kb_dir, qdrant_path=settings.qdrant_path,
-                       embedder_fn=embedder_fn, query_embedder_fn=query_embedder_fn)
+                       embedder_fn=embedder_fn, query_embedder_fn=query_embedder_fn,
+                       workspace_id=workspace_id)
     state_path = kb.kb_dir / "file_hashes.json"
     previous = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     current = {"embedding": embedding_signature(), "kb_code": _kb_code_version(),

@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 from testpulse import ledger
-from testpulse.config import get_settings
+from testpulse.config import Settings, get_settings
 from testpulse.generate.job import TargetJob, target_slug
 from testpulse.generate.writer import assemble_module
 from testpulse.models import RuleCard
@@ -52,9 +52,27 @@ def save_suite(job: TargetJob, workspace_id: str, run_id: str) -> Path:
     return path
 
 
-def load_suite(workspace_id: str, node_id: str) -> tuple[str, dict] | None:
+def rehash_suite(workspace_id: str, node_id: str, ast_hash: str, settings: Settings) -> None:
+    """Record that the saved suite also holds for the function's new code."""
+    directory = settings.workspace_dir / "suites" / workspace_id
+    with _LOCK:
+        index = _read_index(directory)
+        entry = index.get(target_slug(node_id))
+        if entry is None or entry["ast_hash"] == ast_hash:
+            return
+        entry["ast_hash"] = ast_hash
+        (directory / "index.json").write_text(json.dumps(index, indent=2), encoding="utf-8")
+        ledger.set_suite_hash(workspace_id, node_id, ast_hash)
+
+
+def suite_index(workspace_id: str, settings: Settings | None = None) -> dict:
+    return _read_index((settings or get_settings()).workspace_dir / "suites" / workspace_id)
+
+
+def load_suite(workspace_id: str, node_id: str,
+               settings: Settings | None = None) -> tuple[str, dict] | None:
     """(module source, index entry) of the saved suite, if there is one."""
-    directory = get_settings().workspace_dir / "suites" / workspace_id
+    directory = (settings or get_settings()).workspace_dir / "suites" / workspace_id
     entry = _read_index(directory).get(target_slug(node_id))
     path = directory / f"{target_slug(node_id)}.py"
     if entry is None or not path.exists():

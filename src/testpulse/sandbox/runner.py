@@ -214,7 +214,8 @@ class LocalSandbox(_Runner):
 
     def _python(self, args: list[str]) -> None:
         subprocess.run([sys.executable, *args], cwd=self.work / "tests", env=self.env,
-                       capture_output=True, timeout=self.settings.sandbox_timeout_seconds)
+                       capture_output=True, stdin=subprocess.DEVNULL,
+                       timeout=self.settings.sandbox_timeout_seconds)
 
     def _read_out(self, name: str) -> str | None:
         path = self.work / "out" / name
@@ -225,7 +226,7 @@ class LocalSandbox(_Runner):
             proc = subprocess.run(
                 [sys.executable, "-m", "pytest", *args], cwd=self.work / "tests",
                 env={**self.env, **env}, capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=timeout)
+                errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             return 124, f"timed out after {timeout}s", True
         return proc.returncode, proc.stdout + proc.stderr, False
@@ -238,7 +239,10 @@ class LocalSandbox(_Runner):
 
 def _docker(*args: str, stdin: bytes | None = None,
             timeout: int = 60) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(["docker", *args], input=stdin, capture_output=True, timeout=timeout)
+    # stdin is never inherited: under the MCP server it is the protocol pipe, and a child
+    # holding it can hang on Windows
+    source = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
+    return subprocess.run(["docker", *args], capture_output=True, timeout=timeout, **source)
 
 
 def _snapshot_tar(snapshot_dir: Path) -> bytes:
@@ -439,24 +443,27 @@ class SandboxPool:
             runner.stop()
 
 
-_POOLS: dict[str, SandboxPool] = {}
+_POOLS: dict[tuple[str, str], SandboxPool] = {}
 _POOLS_LOCK = threading.Lock()
 
 
 def get_pool(run_id: str, settings: Settings | None = None, snapshot_dir: Path | None = None,
              support_files: dict[str, str] | None = None,
-             extra_env: dict[str, str] | None = None) -> SandboxPool:
-    """The run's pool; the first caller that passes the settings creates it (thread-safe)."""
+             extra_env: dict[str, str] | None = None, name: str = "") -> SandboxPool:
+    """The run's pool; the first caller that passes the settings creates it (thread-safe).
+    A run over two app copies (base and head) names one pool for each."""
     with _POOLS_LOCK:
-        if run_id not in _POOLS:
+        if (run_id, name) not in _POOLS:
             if settings is None or snapshot_dir is None or support_files is None:
                 raise KeyError(f"no sandbox pool for run {run_id}")
-            _POOLS[run_id] = SandboxPool(run_id, settings, snapshot_dir, support_files, extra_env)
-        return _POOLS[run_id]
+            _POOLS[run_id, name] = SandboxPool(run_id, settings, snapshot_dir, support_files,
+                                               extra_env)
+        return _POOLS[run_id, name]
 
 
 def close_pool(run_id: str) -> None:
+    """Close every pool of the run."""
     with _POOLS_LOCK:
-        pool = _POOLS.pop(run_id, None)
-    if pool:
+        pools = [_POOLS.pop(key) for key in list(_POOLS) if key[0] == run_id]
+    for pool in pools:
         pool.close()

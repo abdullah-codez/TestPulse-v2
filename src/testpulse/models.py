@@ -126,6 +126,7 @@ class TargetResult(BaseModel):
     line_coverage: float
     mutation_score: float | None
     candidates: list[Candidate] = []
+    notes: list[str] = []  # the worker's log lines; crash notes reach the report
     cost_usd: float = 0.0
     seconds: float = 0.0
     error: str | None = None

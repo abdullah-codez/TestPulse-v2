@@ -316,8 +316,13 @@ def _verify_kept(job: TargetJob) -> None:
         job.kept = [n for n in job.kept if n not in failed]
 
 
+def _rule_input(test: GeneratedTest) -> bool:
+    """A pinned rule test, or the record of today's value at a disputed rule's inputs."""
+    return test.pinned or test.rule_id is not None
+
+
 def contribution_filter(job: TargetJob) -> None:
-    """Keep a test only if it adds a line, a kill or a checklist item."""
+    """Keep a test only if it adds a line, a kill or a checklist item; rule inputs stay."""
     measure(job)
     close_obligations(job)
     close_boundaries(job)
@@ -331,13 +336,13 @@ def contribution_filter(job: TargetJob) -> None:
     chosen: set[str] = set()
     covered: set = set()
     for name in sorted(job.kept, key=lambda n: (-len(features[n]), n)):
-        if job.tests[name].pinned or features[name] - covered:
+        if _rule_input(job.tests[name]) or features[name] - covered:
             chosen.add(name)
             covered |= features[name]
     removed = len(job.kept) - len(chosen)
     job.notes.append(f"contribution filter removed {removed} of {len(job.kept)} tests")
     job.kept = [n for n in job.kept if n in chosen]
-    if removed or any(job.tests[n].pinned for n in job.kept):
+    if removed or any(_rule_input(job.tests[n]) for n in job.kept):
         _verify_kept(job)
     _kills_by_kept(job)
     measure(job)

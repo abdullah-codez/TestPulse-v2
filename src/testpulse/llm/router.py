@@ -23,6 +23,9 @@ logger = structlog.get_logger(__name__)
 
 # Use the price list shipped with litellm instead of downloading one when it is imported.
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+# In its default "DEV" mode litellm loads a .env from the current directory, which under MCP is
+# the repository under test.
+os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
 
 T = TypeVar("T", bound=BaseModel)
 

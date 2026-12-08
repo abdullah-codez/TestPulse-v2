@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
 from testpulse.db import (
+    ChangeVerdictRow,
+    FindingRow,
     LLMCache,
     LLMCall,
     MutantRow,
@@ -109,6 +112,66 @@ def replace_suite_tests(workspace_id: str, node_id: str, *, ast_hash: str, rule_
             s.add(SuiteTest(workspace_id=workspace_id, node_id=node_id, ast_hash=ast_hash,
                             rule_hash=rule_hash, test_name=name, kind=kind, file_path=file_path,
                             created_run=run_id))
+
+
+def set_suite_hash(workspace_id: str, node_id: str, ast_hash: str) -> None:
+    with session_scope() as s:
+        s.execute(update(SuiteTest).where(
+            SuiteTest.workspace_id == workspace_id, SuiteTest.node_id == node_id,
+            SuiteTest.active).values(ast_hash=ast_hash))
+
+
+def save_findings(run_id: str, findings: list[Any]) -> None:
+    """Replace the run's findings (a resumed run writes its report again)."""
+    with session_scope() as s:
+        s.execute(delete(FindingRow).where(FindingRow.run_id == run_id))
+        for f in findings:
+            s.add(FindingRow(run_id=run_id, finding_id=f.id, tier=f.tier, target=f.target,
+                             json=f.model_dump_json()))
+
+
+def findings_of(run_id: str) -> list[dict]:
+    with session_scope() as s:
+        rows = s.scalars(select(FindingRow).where(FindingRow.run_id == run_id)
+                         .order_by(FindingRow.id))
+        return [json.loads(row.json) for row in rows]
+
+
+def save_verdicts(run_id: str, verdicts: list[Any]) -> None:
+    with session_scope() as s:
+        s.execute(delete(ChangeVerdictRow).where(ChangeVerdictRow.run_id == run_id))
+        for v in verdicts:
+            s.add(ChangeVerdictRow(run_id=run_id, target=v.target, test_name=v.test_name,
+                                   verdict=v.verdict, json=v.model_dump_json()))
+
+
+def _row(row: Any) -> dict:
+    values = {c.name: getattr(row, c.name) for c in row.__table__.columns}
+    return {k: v.isoformat() if isinstance(v, datetime) else v for k, v in values.items()}
+
+
+def recent_runs(limit: int = 50) -> list[dict]:
+    with session_scope() as s:
+        rows = s.scalars(select(Run).order_by(Run.started_at.desc()).limit(limit))
+        return [_row(r) for r in rows]
+
+
+def run_with_targets(run_id: str) -> dict | None:
+    with session_scope() as s:
+        run = s.get(Run, run_id)
+        if run is None:
+            return None
+        targets = s.scalars(select(TargetRow).where(TargetRow.run_id == run_id)
+                            .order_by(TargetRow.id))
+        return {**_row(run), "targets": [_row(t) for t in targets]}
+
+
+def active_suite_tests(workspace_id: str, node_id: str | None = None) -> list[dict]:
+    query = select(SuiteTest).where(SuiteTest.workspace_id == workspace_id, SuiteTest.active)
+    if node_id:
+        query = query.where(SuiteTest.node_id == node_id)
+    with session_scope() as s:
+        return [_row(r) for r in s.scalars(query.order_by(SuiteTest.node_id, SuiteTest.id))]
 
 
 def llm_call_counts(run_id: str) -> tuple[int, int]:
