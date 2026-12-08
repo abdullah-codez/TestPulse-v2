@@ -55,6 +55,15 @@ def _file_hashes(repo: Path) -> dict[str, str]:
     return hashes
 
 
+def _kb_code_version() -> str:
+    """Hash of TestPulse's own knowledge-base code: a change there must rebuild every graph."""
+    kb_dir = Path(__file__).resolve().parents[1] / "kb"
+    digest = hashlib.sha256()
+    for path in sorted(kb_dir.rglob("*.py")):
+        digest.update(path.relative_to(kb_dir).as_posix().encode() + path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
 def sync_knowledge_base(
     repo_path: Path,
     settings: Settings,
@@ -71,9 +80,11 @@ def sync_knowledge_base(
                        embedder_fn=embedder_fn, query_embedder_fn=query_embedder_fn)
     state_path = kb.kb_dir / "file_hashes.json"
     previous = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
-    current = {"embedding": embedding_signature(), "files": _file_hashes(kb.workspace_path)}
+    current = {"embedding": embedding_signature(), "kb_code": _kb_code_version(),
+               "files": _file_hashes(kb.workspace_path)}
 
-    old_files = previous.get("files", {}) if previous.get("embedding") == current["embedding"] else {}
+    same_tools = all(previous.get(k) == current[k] for k in ("embedding", "kb_code"))
+    old_files = previous.get("files", {}) if same_tools else {}
     changed = [f for f, h in current["files"].items() if old_files.get(f) != h]
     removed = [f for f in old_files if f not in current["files"]]
     rebuild = bool(changed or removed) or not kb.is_built() or not kb.qdrant_path.exists()

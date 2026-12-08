@@ -25,6 +25,7 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - M1 review: ORM models are found in three styles (`DeclarativeBase` class, `declarative_base()`, SQLModel `table=True`); app objects also via factory functions; db dependency falls back to `Depends(name)` in source. Test apps `tests/fixtures/legacy_app`, `tests/fixtures/sqlmodel_app`.
 - M1 review: `ROLE_MAX_OUTPUT["setup_writer"]` raised 12000 → 32000 (reasoning used ~9.8k on ShopLite). Differs from the milestone file.
 - M1 review: route-decorated functions nested in a function (app factories) are now graph nodes and entry points, id `file::create_app::handler`; other nested functions stay out.
+- M1 review: the knowledge base is rebuilt when TestPulse's own `kb/` code changes (hash stored with the file hashes), not only when client files change.
 - M1: `TESTPULSE_PROFILE` is the field `default_profile`, because `Settings.profile()` is a method.
 
 ## Known gaps

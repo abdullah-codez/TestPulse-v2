@@ -138,3 +138,11 @@ def test_factory_names_smoke_source_and_dummy_env() -> None:
     assert re.search(r"row = make_order_item\(db_session\)", smoke_test_source(["OrderItem"]))
     env = dummy_env({"env_vars_read": "DATABASE_URL, APP_SECRET_KEY, TOKEN_EXPIRE_MINUTES"})
     assert list(env) == ["APP_SECRET_KEY"]
+
+
+def test_changed_kb_code_forces_a_rebuild(prepared, monkeypatch: pytest.MonkeyPatch) -> None:
+    from testpulse.prepare import snapshot
+
+    monkeypatch.setattr(snapshot, "_kb_code_version", lambda: "a-newer-graph-builder")
+    kb = sync_knowledge_base(MINI_APP, settings, embedder_fn=_embed)
+    assert kb.sync_stats["rebuilt"] is True
