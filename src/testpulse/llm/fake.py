@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,18 +12,21 @@ class FakeLLM:
     """
     `script` maps a role to responses, used in order. An item is the reply text, an exception
     to raise, or a dict with `content` and/or `tool_calls` [{"name", "arguments"}].
+    A role may instead map to a function of the request that returns one item: parallel calls
+    arrive in no fixed order, so their replies have to depend on what was asked.
     """
 
-    def __init__(self, script: dict[str, list[str | dict | Exception]]):
-        self.script = {role: list(items) for role, items in script.items()}
+    def __init__(self, script: dict[str, list[str | dict | Exception] | Callable]):
+        self.script = {r: items if callable(items) else list(items) for r, items in script.items()}
         self.calls: list[dict[str, Any]] = []
 
     def __call__(self, **kwargs: Any) -> Any:
         role = kwargs["metadata"]["role"]
         self.calls.append(kwargs)
-        if not self.script.get(role):
+        replies = self.script.get(role)
+        if not replies:
             raise AssertionError(f"FakeLLM: no response left for {role}")
-        item = self.script[role].pop(0)
+        item = replies(kwargs) if callable(replies) else replies.pop(0)
         if isinstance(item, Exception):
             raise item
         data = item if isinstance(item, dict) else {"content": item}

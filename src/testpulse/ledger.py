@@ -15,11 +15,13 @@ def new_run_id() -> str:
     return f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
 
 
-def start_run(kind: str, repo_path: str, workspace_id: str, profile: str) -> str:
-    run_id = new_run_id()
+def start_run(kind: str, repo_path: str, workspace_id: str, profile: str,
+              run_id: str | None = None) -> str:
+    """A given `run_id` that already exists is reopened (a resumed run repeats its first step)."""
+    run_id = run_id or new_run_id()
     with session_scope() as s:
-        s.add(Run(run_id=run_id, kind=kind, repo_path=str(repo_path),
-                  workspace_id=workspace_id, profile=profile))
+        s.merge(Run(run_id=run_id, kind=kind, repo_path=str(repo_path),
+                    workspace_id=workspace_id, profile=profile, status="running"))
     return run_id
 
 

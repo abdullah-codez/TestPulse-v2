@@ -13,9 +13,12 @@ from testpulse import ledger
 from testpulse.config import get_settings
 from testpulse.kb.knowledge_base import compute_workspace_id
 from testpulse.llm.router import Budget, LLMRouter
+from testpulse.models import Obligation, RuleCard, Target
+from testpulse.prepare.rulebook import build_rulebook
 from testpulse.prepare.setup_file import build_setup_file
 from testpulse.prepare.snapshot import assert_outside_repo, create_snapshot, sync_knowledge_base
 from testpulse.sandbox.runner import make_runner
+from testpulse.workflow.snapshot_graph import run_plan
 
 
 def _configure_logging(level: str) -> None:
@@ -70,14 +73,111 @@ def prepare(repo: Path, backend: str | None) -> int:
     return 0 if status == "done" else 1
 
 
+def _say(text: str = "") -> None:
+    """Print even when the Windows console or pipe cannot encode the docs' symbols."""
+    encoding = sys.stdout.encoding or "utf-8"
+    try:
+        text.encode(encoding)
+    except UnicodeEncodeError:
+        for symbol, plain in (("→", "->"), ("≥", ">="), ("≤", "<="), ("−", "-")):
+            text = text.replace(symbol, plain)
+        text = text.encode(encoding, "replace").decode(encoding)
+    print(text)
+
+
+def _llm_summary(run_id: str) -> str:
+    sent, hits = ledger.llm_call_counts(run_id)
+    return f"LLM calls: {sent} sent, {hits} from cache, cost ${ledger.run_cost(run_id):.4f}"
+
+
+def _print_cards(cards: list[RuleCard]) -> None:
+    location = None
+    for card in cards:
+        if card.doc_location != location:
+            location = card.doc_location
+            _say(f"\n{location}")
+        _say(f"  {card.rule_id} [{card.layer}] {card.statement}")
+        for example in card.examples:
+            _say(f"      example: {example.input} → {example.output}")
+        links = ", ".join(f"{ln.node_id} ({ln.confidence:.2f})" for ln in card.links)
+        _say(f"      links: {links or 'none'}")
+
+
+def rules(repo: Path) -> int:
+    settings = get_settings()
+    repo = repo.resolve()
+    if not repo.is_dir():
+        print(f"error: repository not found: {repo}", file=sys.stderr)
+        return 2
+    assert_outside_repo(repo, settings.workspace_dir)
+    run_id = ledger.start_run("rules", str(repo), compute_workspace_id(repo),
+                              settings.default_profile)
+    status, error = "failed", None
+    try:
+        snapshot = create_snapshot(repo, settings.workspace_dir / "runs" / run_id / "snapshot")
+        kb = sync_knowledge_base(repo, settings)
+        router = LLMRouter(settings, run_id=run_id, budget=Budget(settings.run_budget_usd))
+        cards = build_rulebook(kb, snapshot, router, settings)
+        _say(f"run: {run_id}")
+        _print_cards(cards)
+        _say(f"\nrule cards: {len(cards)}")
+        status = "done"
+    except Exception as exc:
+        error = str(exc)
+        print(f"error: {exc}", file=sys.stderr)
+    finally:
+        ledger.finish_run(run_id, status, ledger.run_cost(run_id), error=error)
+        _say(_llm_summary(run_id))
+    return 0 if status == "done" else 1
+
+
+def plan(repo: Path, targets: str | None, max_targets: int | None, backend: str | None) -> int:
+    overrides = {"max_targets": max_targets, "sandbox_backend": backend}
+    settings = get_settings().model_copy(
+        update={k: v for k, v in overrides.items() if v is not None})
+    explicit = [t.strip() for t in (targets or "").split(",") if t.strip()] or None
+    try:
+        state = run_plan(str(repo), settings, explicit)
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    _say(f"run: {state['run_id']}")
+    if state.get("errors"):
+        _say("error:\n" + "\n".join(state["errors"]))
+    else:
+        _say(f"rule cards: {state['rule_count']}, targets: {len(state['targets'])}")
+    for dump in state.get("targets", []):
+        target = Target.model_validate(dump)
+        route = f"  {target.route}" if target.route else ""
+        _say(f"\n{target.node_id}  score {target.score:g}  {target.scope}{route}")
+        items = [Obligation.model_validate(o) for o in state["obligations"][target.node_id]]
+        for o in items:
+            _say(f"  {o.id:<4}{o.kind:<10}{o.detail.removeprefix(o.kind + ' ')}")
+        if not items:
+            _say("  (no obligations)")
+    _say("\n" + _llm_summary(state["run_id"]))
+    return 1 if state.get("errors") else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="testpulse")
     commands = parser.add_subparsers(dest="command", required=True)
     p = commands.add_parser("prepare", help="build the knowledge base and test setup files")
     p.add_argument("repo_path", type=Path)
     p.add_argument("--backend", choices=["local", "docker"])
+    p = commands.add_parser("rules", help="extract the business rules from the docs")
+    p.add_argument("repo_path", type=Path)
+    p = commands.add_parser("plan", help="rank targets and list their obligations")
+    p.add_argument("repo_path", type=Path)
+    p.add_argument("--targets", help="comma-separated node ids instead of ranking")
+    p.add_argument("--max", type=int, dest="max_targets")
+    p.add_argument("--backend", choices=["local", "docker"])
     args = parser.parse_args(argv)
     _configure_logging(get_settings().log_level)
+    if args.command == "rules":
+        return rules(args.repo_path)
+    if args.command == "plan":
+        return plan(args.repo_path, args.targets, args.max_targets, args.backend)
     return prepare(args.repo_path, args.backend)
 
 

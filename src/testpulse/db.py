@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -148,24 +149,26 @@ class ChangeVerdictRow(Base):
 
 
 _ENGINES: dict[Path, Engine] = {}
+_ENGINES_LOCK = threading.Lock()  # parallel LLM calls log to the ledger from several threads
 
 
 def get_engine(settings: Settings | None = None) -> Engine:
     """One engine per ledger file; tables are created on first use."""
     path = ((settings or get_settings()).workspace_dir / "ledger.db").resolve()
-    if path not in _ENGINES:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        engine = create_engine(f"sqlite:///{path.as_posix()}")
+    with _ENGINES_LOCK:
+        if path not in _ENGINES:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            engine = create_engine(f"sqlite:///{path.as_posix()}")
 
-        @event.listens_for(engine, "connect")
-        def _pragmas(dbapi_conn: Any, _record: Any) -> None:
-            cursor = dbapi_conn.cursor()
-            cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA busy_timeout=5000")
-            cursor.close()
+            @event.listens_for(engine, "connect")
+            def _pragmas(dbapi_conn: Any, _record: Any) -> None:
+                cursor = dbapi_conn.cursor()
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA busy_timeout=5000")
+                cursor.close()
 
-        Base.metadata.create_all(engine)
-        _ENGINES[path] = engine
+            Base.metadata.create_all(engine)
+            _ENGINES[path] = engine
     return _ENGINES[path]
 
 

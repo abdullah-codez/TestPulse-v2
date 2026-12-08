@@ -228,26 +228,9 @@ class PlannerToolbox:
         return sorted(out)
 
     def _search(self, collection: str | None, kind: str, query: str, top_k: int) -> str:
-        if not collection:
+        points = self._points(collection, kind, query, top_k)
+        if points is None:
             return "No index is available for this search."
-        from qdrant_client import QdrantClient, models
-
-        from testpulse.kb.rag.embedder import get_embedding
-
-        vector = (self.query_embedder or get_embedding)(query)  # remote call with the client CLOSED
-        client = QdrantClient(path=str(self.qdrant_path))
-        try:
-            if not client.collection_exists(collection):
-                return "No index is available for this search."
-            points = client.query_points(
-                collection_name=collection,
-                query=vector,
-                query_filter=models.Filter(must=[models.FieldCondition(key="type", match=models.MatchValue(value=kind))]),
-                limit=top_k,
-                with_payload=True,
-            ).points
-        finally:
-            client.close()
         if not points:
             return "No matches."
         parts = []
@@ -256,6 +239,35 @@ class PlannerToolbox:
             ref = payload.get("section_path") or payload.get("node_id", "")
             parts.append(f"--- {payload.get('source_file', '')} :: {ref} (score {p.score:.3f})\n{payload.get('text_content', '')}")
         return "\n\n".join(parts)
+
+    def _points(self, collection: str | None, kind: str, query: str, top_k: int) -> list[Any] | None:
+        """Nearest chunks of one kind, best first; None when there is no index."""
+        if not collection:
+            return None
+        from qdrant_client import QdrantClient, models
+
+        from testpulse.kb.rag.embedder import get_embedding
+
+        vector = (self.query_embedder or get_embedding)(query)  # remote call with the client CLOSED
+        client = QdrantClient(path=str(self.qdrant_path))
+        try:
+            if not client.collection_exists(collection):
+                return None
+            return client.query_points(
+                collection_name=collection,
+                query=vector,
+                query_filter=models.Filter(must=[models.FieldCondition(key="type", match=models.MatchValue(value=kind))]),
+                limit=top_k,
+                with_payload=True,
+            ).points
+        finally:
+            client.close()
+
+    def search_code_ids(self, query: str, top_k: int = 8) -> list[str]:
+        """Node ids behind the `search_code` query, in rank order. Not safe to call in parallel."""
+        points = self._points(self.code_collection, "code", query, top_k) or []
+        ids = [str((p.payload or {}).get("node_id", "")) for p in points]
+        return [i for i in ids if i]
 
     # -- tools ---------------------------------------------------------------
 
