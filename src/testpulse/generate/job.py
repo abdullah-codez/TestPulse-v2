@@ -11,7 +11,15 @@ from pathlib import Path
 from testpulse.config import Profile, Settings
 from testpulse.kb.knowledge_base import KnowledgeBase
 from testpulse.llm.router import BudgetExceeded, LLMRouter
-from testpulse.models import CoverageData, GeneratedTest, Mutant, Obligation, RuleCard, Target
+from testpulse.models import (
+    Candidate,
+    CoverageData,
+    GeneratedTest,
+    Mutant,
+    Obligation,
+    RuleCard,
+    Target,
+)
 from testpulse.plan.obligations import find_function
 from testpulse.sandbox.runner import SandboxRunner
 
@@ -37,6 +45,7 @@ class TargetJob:
     coverage: CoverageData | None = None  # from the last coverage run of the kept suite
     measured: list[str] | None = None  # the tests that run covered
     mutants: list[Mutant] = field(default_factory=list)
+    candidates: list[Candidate] = field(default_factory=list)  # failing pinned tests
     notes: list[str] = field(default_factory=list)  # human-readable log lines
     deadline_ts: float = 0.0
     saved_files: int = 0

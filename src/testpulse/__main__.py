@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 from pathlib import Path
@@ -166,12 +167,27 @@ def plan(repo: Path, targets: str | None, max_targets: int | None, backend: str 
     return 1 if state.get("errors") else 0
 
 
-def snapshot_run(repo: Path, targets: str | None, profile: str | None, backend: str | None) -> int:
+def eval_targets(name: str) -> tuple[Path, list[str]]:
+    """(app path, targets) of a benchmark. Only these are taken from its answer key."""
+    root = Path(__file__).resolve().parents[2]
+    key = json.loads((root / "evals" / f"{name}_answer_key.json").read_text(encoding="utf-8"))
+    targets = list(key.get("writer_eval_targets")
+                   or dict.fromkeys(bug["site"] for bug in key["bugs"]))
+    return root / key["app_path"], targets
+
+
+def snapshot_run(repo: Path | None, targets: str | None, profile: str | None,
+                 backend: str | None, eval_name: str | None = None) -> int:
     settings = get_settings()
     if backend:
         settings = settings.model_copy(update={"sandbox_backend": backend})
     explicit = [t.strip() for t in (targets or "").split(",") if t.strip()] or None
     try:
+        if eval_name:
+            app, explicit = eval_targets(eval_name)
+            repo = repo or app
+        if repo is None:
+            raise ValueError("give a repository path or --eval <name>")
         out = verify_snapshot(str(repo), explicit, profile, settings=settings)
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -181,8 +197,8 @@ def snapshot_run(repo: Path, targets: str | None, profile: str | None, backend: 
         _say("error:\n" + "\n".join(out["errors"]))
         return 1
     _say(results_table(out["targets"]))
-    rules = sum(t["rules_open"] for t in out["targets"])
-    _say(f"\nrule items not checked yet (bug-hunting): {rules}")
+    _say(f"\nunverified candidate bugs: {sum(t['candidates'] for t in out['targets'])}")
+    _say(f"rule items still open: {sum(t['rules_open'] for t in out['targets'])}")
     _say(f"wall time: {out['seconds']:.0f} s")
     _say(_llm_summary(out["run_id"]))
     _say(f"report: {out['report_path']}")
@@ -202,15 +218,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--targets", help="comma-separated node ids instead of ranking")
     p.add_argument("--max", type=int, dest="max_targets")
     p.add_argument("--backend", choices=["local", "docker"])
-    p = commands.add_parser("snapshot", help="write and save protect tests for the targets")
-    p.add_argument("repo_path", type=Path)
+    p = commands.add_parser("snapshot", help="write protect and rule tests for the targets")
+    p.add_argument("repo_path", type=Path, nargs="?")
+    p.add_argument("--eval", dest="eval_name", help="benchmark name, e.g. shoplite")
     p.add_argument("--targets", help="comma-separated node ids instead of ranking")
     p.add_argument("--profile", choices=["quick", "standard", "thorough"])
     p.add_argument("--backend", choices=["local", "docker"])
     args = parser.parse_args(argv)
     _configure_logging(get_settings().log_level)
     if args.command == "snapshot":
-        return snapshot_run(args.repo_path, args.targets, args.profile, args.backend)
+        return snapshot_run(args.repo_path, args.targets, args.profile, args.backend,
+                            args.eval_name)
     if args.command == "rules":
         return rules(args.repo_path)
     if args.command == "plan":

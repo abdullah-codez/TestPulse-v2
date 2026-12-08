@@ -9,7 +9,7 @@ Update at the end of every session. Keep each entry short: what is done, what is
 | M1 Foundations + Prepare | **done** | 2026-12-08 |
 | M2 Rule Book + Plan | **done** (ranking item partly met, see Known gaps) | 2026-12-08 |
 | M3 Protect tests | **done** (wall-time item not met, see Live run numbers) | 2026-12-08 |
-| M4 Bug-hunting (pass-then-pin) + eval | not started | |
+| M4 Bug-hunting (pass-then-pin) + eval | **done** (4 of 6 in the final run; run-to-run spread 3-4, see Live run numbers) | 2026-12-08 |
 | M5 Evidence ladder, report, MCP, verify_change | not started | |
 
 ## Decisions
@@ -55,6 +55,19 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - M3 review: a target worker that ends in an error discards its sandbox (`SandboxPool.discard`) instead of returning it to the pool, so a failed mutant restore can never leak a changed app copy into another target.
 - M3 review: the draft Writer call is tried twice; if both fail, the coverage loop still asks for tests instead of the target ending in `error`.
 - M3 review: mutant kills count only for saved tests (a kill by a test dropped after filtering becomes `survived`); mutants are recorded in the ledger once, with their final status, by the target worker.
+- M4: Must tasks 1-7 and the Should oracle samples are in; the Stretch task 8 (property tests) is not. Code: `hunt/oracle.py`, `hunt/pin.py`, `observe.mask_observe`, `evals/score.py`; `hunt_rules` runs after `mutant_loop`.
+- M4: `OracleOut` lives in `hunt/oracle.py` (CONTRACTS §9 lists it with the role schemas; `models.py` holds only the shared models).
+- M4: the `_outcome` helper returns `"accepted"` / `"rejected"`, not the exception class name (milestone: `"ValueError"` / `"no exception"`). The docs never name exception classes, so the oracle guessed `ValueError` against `CouponError` and made a false candidate.
+- M4: `mask_observe` also drops the test's comments, docstring, decorators and name (renamed `test_case`): the Writer writes them after reading the code, so they can carry the observed value. The masked line reads `observe(<VALUE TO PREDICT>)  # the value of: <expr>`.
+- M4: twins and pinned tests carry `@pytest.mark.tp_bug_hunt`; for those tests the fixed conftest builds `TestClient(raise_server_exceptions=False)`, so an app crash is a 500 (what a client sees) instead of a test error. Without it N4's crash made the twin infeasible.
+- M4: twin checks beyond the milestone: no `assert` at all; the first returned test that passes the checks is used; in a unit twin whose target does not commit, `refresh`/`expire` statements after the call are turned into `pass` (`drop_reloads`), and a `rollback` rejects the twin. A reload read the pre-call values and hid N3.
+- M4: `writer_twin.md` has extra lines: observe the narrowest value, no ids or exception names, read state after the call for rules about state, keep unrelated inputs neutral unless the rule chooses between two values. `oracle.md`: the quote is authoritative over the paraphrased statement; a general property in the quote covers every operation on that data; answer not applicable when an input's effect is undefined.
+- M4: the Writer's setup block shows each factory's default values (`# defaults: ...`), so tests know e.g. the user factory's password. N5's twin used a wrong password before.
+- M4: Check 0 route match requires every literal path segment (was the first only), so a login target is no longer "exercised" by `/auth/register`.
+- M4: the fix prompt allows changing an `observe()` when the error is about it.
+- M4: a pinned test that fails in `_verify_kept` is dropped and its rule item reopens; `_verify_kept` runs whenever the kept suite holds pinned tests.
+- M4: `report.md` candidates are written as runnable files in `runs/<id>/candidate_tests/` with the support files; the report lists the env vars once. `snapshot` takes `--eval <name>` with an optional repo path.
+- M4: `score.py` follows the milestone definitions, so a protect test that locks a bug in also counts as "broken" (it fails on `fixed`). It scores only suites saved by the given run.
 
 ## Known gaps
 
@@ -72,6 +85,13 @@ Update at the end of every session. Keep each entry short: what is done, what is
 - M3: an app crash met while testing (live run 1: cart quantity 0 raised `ValueError`; it is the planted bug N4 in `update_quantity`, not a network problem) is only in the work files, not reported. M5.
 - M3 review: Check 0 lets weak typed checks through (`assert (isinstance(x, str) and len(x) > 0) == True` in the login suite); the fix prompt's "keep the same observe() calls" conflicts with the non-primitive feedback; `load_suite` uses global settings while `save_suite` uses the run's.
 - M3: the full test suite takes about 6-7 minutes (sandbox subprocess tests).
+- M4: results vary between runs: 3, 3, 3, 4 of 6 bugs over four full runs (prompts changed between them); every bug except N5 was caught at least once. Only the last run used the final code. A second run on the final code was not made.
+- M4: N2 and N5 missed in the final run at debugging step 4 (twin inputs). N2: the twin used the standard tier, so "before any discount" never mattered. N5: the twin stored a mixed-case email and logged in lower-case; the candidate is right by the docs, but the answer key's fix lowercases only the input, so the test also fails on `fixed` and is scored "broken".
+- M4: real bug outside the answer key: `register` compares emails case-sensitively (run 3 candidate: 409 expected, 201 observed). Scored "broken" because no answer-key fix changes it.
+- M4: the oracle waives many `price_order` rules (8-9 of 21) because a single rule card does not define the other amounts the observed value depends on. Giving the oracle the module's other cards would break the one-card-per-test design; left for M5.
+- M4: `_draft` retries only on LLM errors, not on a module that does not parse (run 4 `change_quantity`: 2 raise items left open).
+- M4: in run 4 the ledger lost every row written after 16:36:42 (its first minute): run 4 has status `running` and cost 0 there, and the scorer's sandbox rows are gone too. No `-wal` file was left; cause not found (the test suite uses its own temp ledger). Run 4's numbers below come from its CLI output.
+- M4: `evals/score.py` runs 9 variants with the local backend; about 10 minutes on ShopLite.
 
 ## Live run numbers
 
@@ -95,6 +115,28 @@ Update at the end of every session. Keep each entry short: what is done, what is
 | `auth.py::login` | 3/0 | 2 | 100% | 100% | $0.0027 | 128 | 98 / 11 |
 
 Where the time went (final run): sandbox 703 s in 84 runs (mutant 263 s / 34, stability 228 s / 28, coverage 164 s / 14, observe 48 s / 8); LLM only 7-28 s per target. With 4 containers of 2 CPUs on 8 cores a run takes 6-12 s, against 3.3 s alone.
+
+### M4 live runs (`snapshot --eval shoplite`, docker, standard, then `evals/score.py --run <id>`)
+
+| Run | Change before it | Caught (all by pinned tests) | Pinned that encode a bug | Candidates | LLM calls | Cost | Wall s |
+|---|---|---|---|---|---|---|---|
+| `20261208-151719-87478f` | first M4 code | N1 N2 N6 (3) | 0 | 6 (2 false) | 355 | $0.0930 | 769 |
+| `20261208-155602-650fc4` | twin reads state after the call, reload guard, accepted/rejected, oracle prompt | N1 N2 N3 (3) | 0 | 4 | 298 | $0.0738 | 653 |
+| `20261208-161311-4666fb` | no asserts in twins, guard only if the target does not commit, quote over statement | N1 N4 N6 (3) | 0 | 5 (1 real bug outside the key) | 301 | $0.0706 | 605 |
+| `20261208-163547-27f4a9` (final) | contrasting inputs, `drop_reloads`, route segment check | **N1 N3 N4 N6 (4)** | **0** | 6 | 344 | $0.0789 | 832 |
+
+Final run per bug (debugging step that failed for a miss):
+
+| Bug | Caught | By pinned | Pinned test | Step failed |
+|---|---|---|---|---|
+| N1 | yes | yes | `test_tax_on_1007_cents_rounds_half_up_to_81` (81 vs 80) | - |
+| N2 | no | no | - | 4 (twin used no loyalty discount) |
+| N3 | yes | yes | `test_short_line_aborts_reservation_without_decrementing_any_stock` | - |
+| N4 | yes | yes | `test_patch_quantity_zero_removes_product_from_cart` (0 lines vs 1) | - |
+| N5 | no | no | candidate made, fails on `fixed` too | 4 (stored email mixed case) |
+| N6 | yes | yes | `test_refund_does_not_restock_product` (3 vs 7) | - |
+
+Final run: 50 tests (32 pinned, 18 protect), broken 2, encode a bug: pinned 0, protect 1. Rule items: 26 closed, 6 finding, 12 waived, 2 infeasible, 0 open. Targeted debug runs on one or two targets: 5 runs, $0.035. All M4 live LLM spend: about $0.36 (ledger $0.288, of which run 4 kept only $0.009 of its $0.079).
 
 ### M2 bug-linking check (card links the bug site with confidence >= 0.5, from the bug's doc section)
 

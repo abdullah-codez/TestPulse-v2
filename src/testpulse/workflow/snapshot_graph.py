@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 import traceback
 from functools import partial
@@ -19,6 +20,7 @@ from testpulse.generate.job import STRUCTURAL, TargetJob, target_lines, target_s
 from testpulse.generate.mutants import mutation_score
 from testpulse.generate.protect import contribution_filter, protect_target
 from testpulse.generate.suite_store import save_suite
+from testpulse.generate.writer import assemble_module
 from testpulse.kb.code_facts import derive_test_harness
 from testpulse.kb.knowledge_base import KnowledgeBase, compute_workspace_id
 from testpulse.llm.router import Budget, BudgetExceeded, LLMRouter
@@ -91,7 +93,7 @@ def _line_coverage(job: TargetJob) -> float:
 
 
 def target_worker(task: TargetTask, settings: Settings) -> dict:
-    """Protect tests for one target. A failing target never stops the run."""
+    """Protect and rule tests for one target. A failing target never stops the run."""
     started = time.monotonic()
     run_id = task["run_id"]
     target = Target.model_validate(task["target"])
@@ -149,6 +151,7 @@ def target_worker(task: TargetTask, settings: Settings) -> dict:
         kept_tests=list(job.kept) if job else [],
         line_coverage=_line_coverage(job) if job else 0.0,
         mutation_score=mutation_score(job.mutants) if job else None,
+        candidates=list(job.candidates) if job else [],
         cost_usd=round(budget.spent_usd, 6),
         seconds=round(time.monotonic() - started, 1),
         error=error,
@@ -165,7 +168,7 @@ def target_worker(task: TargetTask, settings: Settings) -> dict:
 
 
 def summarise(result: TargetResult, scope: str) -> dict:
-    """One target's line of the report. Rule items are counted apart: M4 checks them."""
+    """One target's line of the report. Rule items are counted apart."""
     structural = [o for o in result.obligations if o.kind in STRUCTURAL]
     return {
         "node_id": result.node_id,
@@ -173,7 +176,10 @@ def summarise(result: TargetResult, scope: str) -> dict:
         "status": result.status,
         "obligations_closed": sum(o.status == "closed" for o in structural),
         "obligations_open": sum(o.status == "open" for o in structural),
-        "rules_open": sum(o.kind == "rule" and o.status == "open" for o in result.obligations),
+        **{f"rules_{status}": sum(o.kind == "rule" and o.status == status
+                                  for o in result.obligations)
+           for status in ("open", "closed", "finding", "waived", "infeasible")},
+        "candidates": len(result.candidates),
         "tests_kept": len(result.kept_tests),
         "line_coverage": result.line_coverage,
         "mutation_score": result.mutation_score,
@@ -191,30 +197,72 @@ def summaries(state: SnapshotState) -> list[dict]:
 
 def results_table(rows: list[dict]) -> str:
     lines = ["| target | scope | obligations closed/open | tests kept | line cov | mutation "
-             "| cost | s | status |", "|---|---|---|---|---|---|---|---|---|"]
+             "| rules ok/bug/waived/infeasible/open "
+             "| cost | s | status |", "|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         score = "-" if r["mutation_score"] is None else f"{r['mutation_score']:.0%}"
         lines.append(
             f"| {r['node_id']} | {r['scope']} | {r['obligations_closed']}/{r['obligations_open']}"
-            f" | {r['tests_kept']} | {r['line_coverage']:.0%} | {score} | ${r['cost_usd']:.4f}"
+            f" | {r['tests_kept']} | {r['line_coverage']:.0%} | {score}"
+            f" | {r['rules_closed']}/{r['rules_finding']}/{r['rules_waived']}"
+            f"/{r['rules_infeasible']}/{r['rules_open']} | ${r['cost_usd']:.4f}"
             f" | {r['seconds']:.0f} | {r['status']} |")
     return "\n".join(lines)
 
 
-def _report(state: SnapshotState, cost: float) -> str:
+def _report(state: SnapshotState, cost: float, candidate_lines: list[str]) -> str:
     out = [f"# TestPulse run {state['run_id']}", "", f"Repository: {state['repo_path']}",
            f"Profile: {state['profile']}. LLM cost: ${cost:.4f}.", "",
            results_table(summaries(state))]
     for raw in state.get("target_results", []):
         result = TargetResult.model_validate(raw)
         pending = [o for o in result.obligations
-                   if o.kind in STRUCTURAL and o.status != "closed"]
+                   if o.status not in ("closed", "finding")]
         if pending or result.error:
             out += ["", f"## {result.node_id}"]
         out += [f"- {o.id} {o.status}: {o.detail} - {o.reason}" for o in pending]
         if result.error:
             out += ["", "```", result.error, "```"]
-    return "\n".join(out) + "\n"
+    return "\n".join([*out, *candidate_lines]) + "\n"
+
+
+def _candidate_section(state: SnapshotState, run_dir: Path, settings: Settings) -> list[str]:
+    """Write candidates.json and a runnable test per candidate; return the report section."""
+    found = [c for raw in state.get("target_results", [])
+             for c in TargetResult.model_validate(raw).candidates]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "candidates.json").write_text(
+        json.dumps([c.model_dump(mode="json") for c in found], indent=2), encoding="utf-8")
+    out = ["", f"## Unverified candidates ({len(found)})"]
+    if not found:
+        return out
+    folder = (run_dir / "candidate_tests").resolve()
+    folder.mkdir(exist_ok=True)
+    tp_setup = (Path(state["setup_dir"]) / "tp_setup.py").read_text(encoding="utf-8")
+    for name, source in {**support_files(tp_setup), "pytest.ini": "[pytest]\n"}.items():
+        (folder / name).write_text(source, encoding="utf-8")
+    snapshot = Path(state["snapshot_dir"]).resolve()
+    env = dummy_env(derive_test_harness(_knowledge_base(state, settings).graph, snapshot))
+    out += ["", "Each failing test below checks a documented rule; nobody has judged it yet.",
+            "To run one, set these variables once (PowerShell), then run its command. The "
+            "environment needs pytest, time-machine and the app's dependencies.", "",
+            "```powershell",
+            *(f'$env:{k}="{v}"' for k, v in {"PYTHONPATH": str(snapshot), **env}.items()),
+            "```"]
+    for c in found:
+        file = folder / f"test_{c.id.replace('-', '_')}.py"
+        code = assemble_module([c.test])
+        file.write_text(code, encoding="utf-8")
+        samples = (f" Other oracle samples: {', '.join(c.oracle_samples)}."
+                   if c.oracle_samples else "")
+        out += ["", f"### {c.id}: {c.target}", "",
+                f"Rule {c.rule.rule_id} ({c.rule.doc_location}):",
+                *(f"> {line}" for line in c.rule.quote.splitlines()), "",
+                f"Expected `{c.expected_repr}`, observed `{c.observed_repr}`.{samples}", "",
+                f"Derivation: {' '.join((c.test.derivation or '').split())}", "",
+                "```python", code.rstrip(), "```", "",
+                f'Run: `python -m pytest "{file}"`']
+    return out
 
 
 def _fan_out(state: SnapshotState, settings: Settings) -> list[Send] | str:
@@ -237,8 +285,8 @@ def _collect(state: SnapshotState, settings: Settings) -> dict:
     close_pool(run_id)
     cost = ledger.run_cost(run_id)
     path = settings.workspace_dir / "runs" / run_id / "report.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(_report(state, cost), encoding="utf-8")
+    candidates = _candidate_section(state, path.parent, settings)
+    path.write_text(_report(state, cost, candidates), encoding="utf-8")
     results = state.get("target_results") or []
     failed = bool(results) and all(r["status"] == "error" for r in results)
     ledger.finish_run(run_id, "failed" if failed else "done", cost, report_path=str(path),

@@ -107,6 +107,17 @@ def _numbered(lines: list[str], start: int, end: int) -> str:
     return "\n".join(f"{n:>4}| {lines[n - 1]}" for n in range(start, min(end, len(lines)) + 1))
 
 
+def _factory_defaults(node: ast.FunctionDef) -> str:
+    """The values a factory fills in (its first dict literal), so tests can rely on them:
+    for example which password a user factory hashes."""
+    found = next((n for n in ast.walk(node) if isinstance(n, ast.Dict) and n.keys), None)
+    if found is None:
+        return ""
+    pairs = [f"{ast.unparse(k)}: {ast.unparse(v)}" for k, v in zip(found.keys, found.values,
+                                                                  strict=True) if k is not None]
+    return ", ".join(pairs)[:400]
+
+
 def _setup_block(job: TargetJob) -> str:
     out = ["## Setup helpers",
            "Factories are imported with `from tp_setup import ...`; fixtures are test arguments."]
@@ -121,6 +132,9 @@ def _setup_block(job: TargetJob) -> str:
             out.append(f"fixture {node.name}")
             continue
         out.append(f"def {node.name}({ast.unparse(node.args)})")
+        defaults = _factory_defaults(node)
+        if defaults:
+            out.append(f"  # defaults: {defaults}")
         if node.name == "auth_headers":
             out.append("  # request headers of an authenticated user: "
                        "client.get(url, headers=auth_headers(db_session, user))")
@@ -237,6 +251,8 @@ def _tool_handler(job: TargetJob) -> Callable[[str, str], str]:
 
 def write_tests(job: TargetJob, mode: str, task_text: str) -> list[GeneratedTest]:
     """One Writer call; returns the tests of its module, not yet checked."""
+    if any(t.pinned and t.source in task_text for t in job.tests.values()):
+        raise ValueError("a pinned test is never sent to the Writer")
     task = render(f"writer_{mode}").rstrip()
     messages = [
         {"role": "system", "content": render("writer_system")},

@@ -66,6 +66,7 @@ def test_context_blocks_are_in_order(make_job) -> None:
                        "## Functions it calls", "## How callers use it",
                        "## Constants and classes"]
     assert "fixture db_session" in context and "def make_item(db, **overrides)" in context
+    assert "# defaults: 'name': 'widget', 'price_cents': 100, 'stock': 5" in context
     assert "import: from app.logic import order_total" in context
     assert "   6|     if quantity > MAX_QUANTITY:" in context and "MAX_QUANTITY = 10" in context
 

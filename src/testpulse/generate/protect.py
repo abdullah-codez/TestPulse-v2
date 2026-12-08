@@ -10,6 +10,7 @@ from testpulse.generate.job import STRUCTURAL, TargetJob, function_node, target_
 from testpulse.generate.mutants import close_boundaries, mutant_loop
 from testpulse.generate.observe import MAX_VALUE_CHARS, observe_calls, rewrite_observes
 from testpulse.generate.writer import assemble_module, write_tests
+from testpulse.hunt.pin import hunt_rules
 from testpulse.llm.router import BudgetExceeded, LLMError
 from testpulse.models import CoverageData, ExecOutcome, GeneratedTest, Obligation, RunResult
 
@@ -151,6 +152,8 @@ def process_new_tests(job: TargetJob, tests: list[GeneratedTest], purpose: str) 
 
     Adds survivors to job.tests and job.kept; returns their names.
     """
+    if any(t.pinned for t in tests):
+        raise ValueError("a pinned test is never processed or edited again")
     modules = repo_modules(job.snapshot_dir)
     exhausted: BudgetExceeded | None = None
 
@@ -290,6 +293,9 @@ def _settle(job: TargetJob) -> None:
     close_obligations(job)
     close_boundaries(job)
     for o in job.obligations.values():
+        if (o.kind == "rule" and o.status == "closed"
+                and not set(o.test_names) & set(job.kept)):
+            o.status, o.reason = "open", "its pinned test failed in the saved suite"
         if o.status == "open" and o.kind == "branch":
             o.reason = "no kept test took this side"
         elif o.status == "open" and o.kind == "raise":
@@ -331,7 +337,7 @@ def contribution_filter(job: TargetJob) -> None:
     removed = len(job.kept) - len(chosen)
     job.notes.append(f"contribution filter removed {removed} of {len(job.kept)} tests")
     job.kept = [n for n in job.kept if n in chosen]
-    if removed:
+    if removed or any(job.tests[n].pinned for n in job.kept):
         _verify_kept(job)
     _kills_by_kept(job)
     measure(job)
@@ -377,4 +383,5 @@ def protect_target(job: TargetJob) -> None:
     coverage_loop(job)
     job.check_deadline()
     mutant_loop(job)
+    hunt_rules(job)
     contribution_filter(job)

@@ -149,7 +149,7 @@ def _exercises_unit(nodes: list[ast.AST], target: Target, label: str) -> bool:
 
 def _exercises_route(nodes: list[ast.AST], route: str) -> bool:
     method, _, path = route.partition(" ")
-    segment = next((p for p in path.split("/") if p and "{" not in p), "")
+    segments = [p for p in path.split("/") if p and "{" not in p]
     for call in _calls(nodes):
         name = _dotted(call.func)
         args = list(call.args)
@@ -164,7 +164,8 @@ def _exercises_route(nodes: list[ast.AST], route: str) -> bool:
             continue
         text = "".join(n.value for n in ast.walk(url)
                        if isinstance(n, ast.Constant) and isinstance(n.value, str))
-        if segment in text or not isinstance(url, ast.Constant | ast.JoinedStr | ast.BinOp):
+        if (all(s in text for s in segments)
+                or not isinstance(url, ast.Constant | ast.JoinedStr | ast.BinOp)):
             return True  # a URL built in a variable cannot be read statically
     return False
 

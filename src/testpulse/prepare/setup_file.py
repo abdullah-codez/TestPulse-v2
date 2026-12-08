@@ -72,6 +72,23 @@ def reset_setup_counters():
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "obligations(*ids): checklist items this test proves")
+    config.addinivalue_line("markers", "tp_bug_hunt: a rule check; app crashes answer HTTP 500")
+
+
+@pytest.fixture(autouse=True)
+def server_errors_as_500(request, monkeypatch):
+    """A rule check sees what a real HTTP client sees: an unhandled app error is a 500."""
+    if request.node.get_closest_marker("tp_bug_hunt") is None:
+        return
+    from starlette.testclient import TestClient
+
+    original = TestClient.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs["raise_server_exceptions"] = False
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(TestClient, "__init__", init)
 
 
 @pytest.fixture(autouse=True)
